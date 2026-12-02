@@ -1,0 +1,228 @@
+import SwiftUI
+import UIKit
+import SwiftData
+import UniformTypeIdentifiers
+
+enum LibraryLayout: String {
+    case grid
+    case list
+}
+
+@MainActor
+final class LibraryViewModel: ObservableObject {
+    @Published var searchText = ""
+    @Published var sortOrder: BookSortOrder {
+        didSet { UserDefaults.standard.set(sortOrder.rawValue, forKey: "swiftread.library.sort") }
+    }
+    @Published var layout: LibraryLayout {
+        didSet { UserDefaults.standard.set(layout.rawValue, forKey: "swiftread.library.layout") }
+    }
+    @Published var onlyFavorites = false
+    @Published var isImporting = false
+    @Published var importProgress: Double = 0
+    @Published var importStatus = ""
+    @Published var alertMessage: String?
+
+    init() {
+        let sortRaw = UserDefaults.standard.string(forKey: "swiftread.library.sort") ?? ""
+        sortOrder = BookSortOrder(rawValue: sortRaw) ?? .recentRead
+        let layoutRaw = UserDefaults.standard.string(forKey: "swiftread.library.layout") ?? ""
+        layout = LibraryLayout(rawValue: layoutRaw) ?? .grid
+    }
+
+    func visibleBooks(from books: [Book]) -> [Book] {
+        var result = books
+        if onlyFavorites {
+            result = result.filter { $0.isFavorite }
+        }
+        let query = searchText.trimmed
+        if !query.isEmpty {
+            result = result.filter {
+                $0.title.localizedCaseInsensitiveContains(query) ||
+                $0.author.localizedCaseInsensitiveContains(query)
+            }
+        }
+        switch sortOrder {
+        case .recentRead:
+            result.sort { lhs, rhs in
+                let l = lhs.lastReadDate ?? lhs.addedDate
+                let r = rhs.lastReadDate ?? rhs.addedDate
+                return l > r
+            }
+        case .recentlyAdded:
+            result.sort { $0.addedDate > $1.addedDate }
+        case .title:
+            result.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .progress:
+            result.sort { $0.totalProgress > $1.totalProgress }
+        }
+        return result
+    }
+
+    func importFiles(_ urls: [URL], context: ModelContext) async {
+        guard !urls.isEmpty else { return }
+        isImporting = true
+        importProgress = 0
+        importStatus = "正在导入…"
+        let report = await BookImporter.importFiles(urls, context: context) { [weak self] name, progress in
+            self?.importStatus = name
+            self?.importProgress = progress
+        }
+        isImporting = false
+        var messages: [String] = []
+        if !report.reused.isEmpty {
+            let names = report.reused.prefix(3).map { "《\($0.title)》" }.joined(separator: "、")
+            messages.append("\(names)已在书架中，未重复导入")
+        }
+        if !report.failures.isEmpty {
+            messages.append(report.failures
+                .map { "《\($0.fileName)》\($0.message)" }
+                .joined(separator: "\n"))
+        }
+        if !messages.isEmpty {
+            alertMessage = messages.joined(separator: "\n")
+        }
+    }
+
+    /// 外部打开（文件 App / 拖拽 / Open in）时导入并返回可阅读的书籍。
+    /// 命中已有内容时直接返回已有书籍，实现去重。
+    func importExternalFile(_ url: URL, context: ModelContext) async -> Book? {
+        isImporting = true
+        importProgress = 0
+        importStatus = "正在打开 \(url.lastPathComponent)"
+        let report = await BookImporter.importFiles([url], context: context) { [weak self] name, progress in
+            self?.importStatus = name
+            self?.importProgress = progress
+        }
+        isImporting = false
+        if let failure = report.failures.first {
+            alertMessage = "《\(failure.fileName)》\(failure.message)"
+            return nil
+        }
+        return report.imported.first ?? report.reused.first
+    }
+}
+
+enum CoverImageCache {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 60
+        return cache
+    }()
+
+    static func image(for book: Book) -> UIImage? {
+        guard let url = BookFileStore.coverURL(for: book) else { return nil }
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSince1970 ?? 0
+        let key = "\(url.path)-\(Int(modified))" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        cache.setObject(image, forKey: key)
+        return image
+    }
+
+    static func clear() {
+        cache.removeAllObjects()
+    }
+}
+
+struct BookCoverView: View {
+    let book: Book
+    var compact: Bool = false
+
+    private var corner: CGFloat { compact ? 6 : 11 }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                // 封面容器保持统一尺寸，图片按原始比例完整居中展示，四周允许留白。
+                Color(hex: "#E8E4DC")
+                    .opacity(0.55)
+
+                if let image = CoverImageCache.image(for: book) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                } else {
+                    placeholder
+                }
+
+                LinearGradient(colors: [.black.opacity(0.0), .black.opacity(0.16)],
+                               startPoint: .center,
+                               endPoint: .bottom)
+                    .allowsHitTesting(false)
+
+                if book.hasStarted {
+                    VStack {
+                        Spacer()
+                        GeometryReader { barProxy in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(Color.white.opacity(0.28))
+                                Rectangle().fill(Color.white.opacity(0.9))
+                                    .frame(width: barProxy.size.width * CGFloat(min(max(book.totalProgress, 0), 1)))
+                            }
+                        }
+                        .frame(height: 2.5)
+                    }
+                }
+
+                if book.isFavorite {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .padding(5)
+                                .background(.black.opacity(0.28), in: Circle())
+                        }
+                        Spacer()
+                    }
+                    .padding(6)
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.6)
+        )
+        .shadow(color: .black.opacity(0.14), radius: compact ? 3 : 8, x: 0, y: compact ? 1 : 4)
+    }
+
+    private var placeholder: some View {
+        let palettes: [(Color, Color)] = [
+            (Color(hex: "#3E5C50"), Color(hex: "#22342C")),
+            (Color(hex: "#3B4A63"), Color(hex: "#1F2838")),
+            (Color(hex: "#7A4B3C"), Color(hex: "#472920")),
+            (Color(hex: "#5B4560"), Color(hex: "#33263A")),
+            (Color(hex: "#8A7448"), Color(hex: "#4E4026"))
+        ]
+        let palette = palettes[abs(book.title.hashValue) % palettes.count]
+        return ZStack {
+            LinearGradient(colors: [palette.0, palette.1], startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(spacing: compact ? 3 : 8) {
+                Text(book.title)
+                    .font(.custom("Songti SC", size: compact ? 8 : 14))
+                    .fontWeight(.semibold)
+                    .foregroundStyle(Color(hex: "#F3ECDD"))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(compact ? 3 : 5)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, compact ? 4 : 10)
+                if !compact {
+                    Rectangle()
+                        .fill(Color(hex: "#CFBF9A").opacity(0.5))
+                        .frame(width: 22, height: 1)
+                    Text(book.displayAuthor)
+                        .font(.system(size: 8))
+                        .foregroundStyle(Color(hex: "#CFBF9A").opacity(0.85))
+                        .lineLimit(1)
+                }
+            }
+            .padding(6)
+        }
+    }
+}

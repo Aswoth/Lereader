@@ -1,0 +1,66 @@
+import Foundation
+import UIKit
+
+enum BookFileStore {
+    static func storedURL(for book: Book) -> URL {
+        AppPaths.library.appendingPathComponent(book.storedFileName)
+    }
+
+    static func coverURL(for book: Book) -> URL? {
+        guard let name = book.coverFileName else { return nil }
+        let url = AppPaths.covers.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    static func destinationURL(bookID: UUID, format: BookFormat) -> URL {
+        AppPaths.library.appendingPathComponent("\(bookID.uuidString).\(format.fileExtension)")
+    }
+
+    static func saveCover(_ image: UIImage, bookID: UUID) -> String? {
+        guard let data = image.jpegData(compressionQuality: 0.9) else { return nil }
+        let name = "\(bookID.uuidString).jpg"
+        let url = AppPaths.covers.appendingPathComponent(name)
+        do {
+            try data.write(to: url, options: .atomic)
+            return name
+        } catch {
+            return nil
+        }
+    }
+
+    static func saveCoverData(_ data: Data, bookID: UUID) -> String? {
+        guard let image = UIImage(data: data) else { return nil }
+        return saveCover(image, bookID: bookID)
+    }
+
+    static func deleteFiles(for book: Book) {
+        try? FileManager.default.removeItem(at: storedURL(for: book))
+        if let cover = coverURL(for: book) {
+            try? FileManager.default.removeItem(at: cover)
+        }
+        TXTIndexStore.remove(bookID: book.id)
+    }
+}
+
+@MainActor
+enum BookDocumentFactory {
+    static func makeDocument(for book: Book) throws -> BookDocument {
+        let url = BookFileStore.storedURL(for: book)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw BookDocumentError.fileNotFound
+        }
+        switch book.format {
+        case .txt:
+            return try TXTDocument.open(bookID: book.id,
+                                        url: url,
+                                        title: book.title,
+                                        author: book.author,
+                                        cachedIndex: TXTIndexStore.load(bookID: book.id))
+        case .epub:
+            return try EPUBDocument(bookID: book.id,
+                                    url: url,
+                                    fallbackTitle: book.title,
+                                    fallbackAuthor: book.author)
+        }
+    }
+}

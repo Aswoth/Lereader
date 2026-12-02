@@ -1,0 +1,151 @@
+import Foundation
+import UIKit
+import CoreText
+import UniformTypeIdentifiers
+
+/// 自定义字体注册与持久化管理（受 iOS 字体使用限制，仅支持 App 内注册）。
+@MainActor
+final class FontRegistry: ObservableObject {
+    struct FontEntry: Identifiable, Hashable, Codable {
+        let name: String
+        let postScriptName: String
+        var id: String { postScriptName }
+    }
+
+    static let shared = FontRegistry()
+
+    /// 字体文件选择器支持的类型，显式包含系统字体 UTI，避免 TTF/OTF 在 Files 中不可选。
+    static var importContentTypes: [UTType] {
+        var types: [UTType] = [.font]
+        let identifiers = ["public.truetype-ttf-font",
+                           "public.opentype-font",
+                           "public.truetype-collection-font",
+                           "public.opentype-collection-font"]
+        for identifier in identifiers {
+            if let type = UTType(identifier), !types.contains(type) {
+                types.append(type)
+            }
+        }
+        for ext in ["ttf", "otf", "ttc", "otc"] {
+            if let type = UTType(filenameExtension: ext), !types.contains(type) {
+                types.append(type)
+            }
+        }
+        // 部分来源的字体文件被标记为通用 data，允许选择后在导入时再校验。
+        types.append(.data)
+        return types
+    }
+
+    @Published private(set) var fonts: [FontEntry] = []
+
+    private let storageKey = "swiftread.customFonts"
+    private var loaded = false
+
+    func loadIfNeeded() {
+        guard !loaded else { return }
+        loaded = true
+        registerAll()
+        if let data = UserDefaults.standard.data(forKey: storageKey),
+           let list = try? JSONDecoder().decode([FontEntry].self, from: data) {
+            fonts = list
+        }
+    }
+
+    @discardableResult
+    func importFont(from url: URL) -> Bool {
+        loadIfNeeded()
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        let destination = AppPaths.fonts.appendingPathComponent(url.lastPathComponent)
+        let isSameFile = url.standardizedFileURL == destination.standardizedFileURL
+        if !isSameFile {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try? FileManager.default.removeItem(at: destination)
+            }
+            do {
+                try FileManager.default.copyItem(at: url, to: destination)
+            } catch {
+                // 部分文件提供方不支持 copyItem，改为读取数据后写入。
+                guard let data = try? Data(contentsOf: url) else { return false }
+                do {
+                    try data.write(to: destination, options: .atomic)
+                } catch {
+                    try? FileManager.default.removeItem(at: destination)
+                    return false
+                }
+            }
+        }
+        guard register(url: destination) else {
+            if !isSameFile { try? FileManager.default.removeItem(at: destination) }
+            return false
+        }
+        let name = displayName(for: destination) ?? url.deletingPathExtension().lastPathComponent
+        guard let postScript = postScriptName(for: destination),
+              UIFont(name: postScript, size: 12) != nil else {
+            if !isSameFile { try? FileManager.default.removeItem(at: destination) }
+            return false
+        }
+        if !fonts.contains(where: { $0.postScriptName == postScript }) {
+            fonts.append(FontEntry(name: name, postScriptName: postScript))
+            persist()
+        }
+        return true
+    }
+
+    func removeFont(_ entry: FontEntry) {
+        fonts.removeAll { $0.id == entry.id }
+        persist()
+        if let file = try? FileManager.default.contentsOfDirectory(at: AppPaths.fonts, includingPropertiesForKeys: nil)
+            .first(where: { postScriptName(for: $0) == entry.postScriptName }) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    func font(for entry: FontEntry, size: CGFloat) -> UIFont {
+        UIFont(name: entry.postScriptName, size: size) ?? .systemFont(ofSize: size)
+    }
+
+    private func registerAll() {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: AppPaths.fonts, includingPropertiesForKeys: nil) else { return }
+        for file in files where ["ttf", "otf", "ttc", "otc"].contains(file.pathExtension.lowercased()) {
+            _ = register(url: file)
+        }
+    }
+
+    private func register(url: URL) -> Bool {
+        var error: Unmanaged<CFError>?
+        let success = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
+        if !success, let error = error?.takeRetainedValue() {
+            let code = CFErrorGetCode(error)
+            // 已注册过的字体也视为成功
+            if code == 105 { return true }
+            return false
+        }
+        return success
+    }
+
+    private func postScriptName(for url: URL) -> String? {
+        guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
+              let descriptor = descriptors.first,
+              let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String else {
+            return nil
+        }
+        return name
+    }
+
+    private func displayName(for url: URL) -> String? {
+        guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
+              let descriptor = descriptors.first,
+              let family = CTFontDescriptorCopyAttribute(descriptor, kCTFontFamilyNameAttribute) as? String else {
+            return nil
+        }
+        return family
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(fonts) {
+            UserDefaults.standard.set(data, forKey: storageKey)
+        }
+    }
+}

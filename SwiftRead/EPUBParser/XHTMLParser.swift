@@ -1,0 +1,488 @@
+import Foundation
+import UIKit
+
+enum HTMLToken {
+    case startTag(name: String, attributes: [String: String], selfClosing: Bool)
+    case endTag(name: String)
+    case text(String)
+}
+
+/// 容错的 HTML/XHTML 分词器：不依赖严格 XML，能处理常见的不规范 EPUB。
+enum HTMLTokenizer {
+    static func tokenize(_ html: String) -> [HTMLToken] {
+        var tokens: [HTMLToken] = []
+        let end = html.endIndex
+        var cursor = html.startIndex
+        var textStart = cursor
+
+        func flushText(until index: String.Index) {
+            guard textStart < index else { return }
+            let raw = String(html[textStart..<index])
+            if !raw.isEmpty {
+                tokens.append(.text(decodeEntities(raw)))
+            }
+        }
+
+        while cursor < end {
+            guard let lt = html[cursor...].firstIndex(of: "<") else { break }
+            flushText(until: lt)
+
+            let afterLt = html.index(after: lt)
+            guard afterLt < end else { break }
+
+            if html[lt...].hasPrefix("<!--") {
+                if let close = html.range(of: "-->", range: html.index(lt, offsetBy: 4)..<end) {
+                    cursor = close.upperBound
+                } else {
+                    cursor = end
+                }
+                textStart = cursor
+                continue
+            }
+
+            if html[lt...].hasPrefix("<![CDATA[") {
+                let contentStart = html.index(lt, offsetBy: 9)
+                if let close = html.range(of: "]]>", range: contentStart..<end) {
+                    tokens.append(.text(String(html[contentStart..<close.lowerBound])))
+                    cursor = close.upperBound
+                } else {
+                    cursor = end
+                }
+                textStart = cursor
+                continue
+            }
+
+            guard let gt = html[lt...].firstIndex(of: ">") else { break }
+            let content = String(html[afterLt..<gt])
+            cursor = html.index(after: gt)
+            textStart = cursor
+            if let token = parseTag(content) {
+                tokens.append(token)
+            }
+        }
+
+        flushText(until: end)
+        return tokens
+    }
+
+    private static func parseTag(_ content: String) -> HTMLToken? {
+        var text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if text.hasPrefix("!") || text.hasPrefix("?") { return nil }
+
+        if text.hasPrefix("/") {
+            let name = text.dropFirst()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let clean = name.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? name
+            return .endTag(name: clean)
+        }
+
+        var selfClosing = false
+        if text.hasSuffix("/") {
+            selfClosing = true
+            text.removeLast()
+        }
+
+        let characters = Array(text)
+        var index = 0
+        var name = ""
+        while index < characters.count, !characters[index].isWhitespace {
+            name.append(characters[index])
+            index += 1
+        }
+        guard !name.isEmpty else { return nil }
+
+        var attributes: [String: String] = [:]
+        while index < characters.count {
+            while index < characters.count, characters[index].isWhitespace { index += 1 }
+            guard index < characters.count else { break }
+
+            var key = ""
+            while index < characters.count,
+                  !characters[index].isWhitespace,
+                  characters[index] != "=" {
+                key.append(characters[index])
+                index += 1
+            }
+            while index < characters.count, characters[index].isWhitespace { index += 1 }
+
+            var value = ""
+            if index < characters.count, characters[index] == "=" {
+                index += 1
+                while index < characters.count, characters[index].isWhitespace { index += 1 }
+                if index < characters.count, characters[index] == "\"" || characters[index] == "'" {
+                    let quote = characters[index]
+                    index += 1
+                    while index < characters.count, characters[index] != quote {
+                        value.append(characters[index])
+                        index += 1
+                    }
+                    if index < characters.count { index += 1 }
+                } else {
+                    while index < characters.count, !characters[index].isWhitespace {
+                        value.append(characters[index])
+                        index += 1
+                    }
+                }
+            }
+
+            if key.isEmpty {
+                index += 1
+            } else {
+                attributes[key.lowercased()] = decodeEntities(value)
+            }
+        }
+
+        return .startTag(name: name.lowercased(), attributes: attributes, selfClosing: selfClosing)
+    }
+
+    static func decodeEntities(_ input: String) -> String {
+        guard input.contains("&") else { return input }
+        var result = input
+        let named: [String: String] = [
+            "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'",
+            "&nbsp;": " ", "&mdash;": "—", "&ndash;": "–", "&hellip;": "…",
+            "&ldquo;": "“", "&rdquo;": "”", "&lsquo;": "‘", "&rsquo;": "’",
+            "&middot;": "·", "&times;": "×", "&copy;": "©"
+        ]
+        for (key, value) in named {
+            result = result.replacingOccurrences(of: key, with: value)
+        }
+        if result.contains("&#") {
+            result = decodeNumericEntities(result)
+        }
+        return result
+    }
+
+    private static func decodeNumericEntities(_ input: String) -> String {
+        var result = ""
+        var index = input.startIndex
+        while index < input.endIndex {
+            if input[index] == "&",
+               let semicolon = input[index...].firstIndex(of: ";"),
+               semicolon > index {
+                let entity = String(input[index..<semicolon])
+                var scalarValue: UInt32?
+                if entity.hasPrefix("&#x") || entity.hasPrefix("&#X") {
+                    scalarValue = UInt32(entity.dropFirst(3), radix: 16)
+                } else if entity.hasPrefix("&#") {
+                    scalarValue = UInt32(entity.dropFirst(2))
+                }
+                if let value = scalarValue, let scalar = Unicode.Scalar(value) {
+                    result.append(Character(scalar))
+                    index = input.index(after: semicolon)
+                    continue
+                }
+            }
+            result.append(input[index])
+            index = input.index(after: index)
+        }
+        return result
+    }
+}
+
+/// 解析章节 XHTML，尽量保留标题、段落、列表、引用与图片结构。
+final class XHTMLParser {
+    struct Output {
+        let attributed: NSAttributedString
+        let anchors: [String: Int]
+        let hasHeading: Bool
+    }
+
+    private struct InlineState {
+        let tag: String
+        var bold = false
+        var italic = false
+        var code = false
+        var hidden = false
+        var previousScale: Double
+    }
+
+    private let baseStylesheet: CSSStylesheet
+    private let maxImageWidth: CGFloat
+    private let imageLoader: (String) -> UIImage?
+    /// 正文文本节点净化转换器。只作用于文本节点，不接触标签与属性。
+    private let textTransform: ((String) -> String)?
+
+    init(stylesheet: CSSStylesheet,
+         maxImageWidth: CGFloat = 520,
+         imageLoader: @escaping (String) -> UIImage?,
+         textTransform: ((String) -> String)? = nil) {
+        self.baseStylesheet = stylesheet
+        self.maxImageWidth = maxImageWidth
+        self.imageLoader = imageLoader
+        self.textTransform = textTransform
+    }
+
+    private static let blockTags: Set<String> = [
+        "p", "div", "section", "article", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6",
+        "li", "ul", "ol", "pre", "figure", "figcaption", "table", "tr", "td", "th",
+        "header", "footer", "aside", "main", "nav", "body", "html", "center", "dl", "dt", "dd"
+    ]
+
+    private static let ignoredTags: Set<String> = ["head", "style", "script", "title"]
+    private static let voidIgnoredTags: Set<String> = ["meta", "link", "base"]
+
+    func parse(_ html: String) -> Output {
+        let inlineCSS = Self.styleBlocks(html)
+        let sheet = inlineCSS.isEmpty ? baseStylesheet : CSSStylesheet(css: baseStylesheet.rawCSS + "\n" + inlineCSS)
+        let tokens = HTMLTokenizer.tokenize(html)
+
+        let builder = SemanticTextBuilder()
+        var runs: [SemanticRun] = []
+        var role: TextRole = .body
+        var alignment: ParagraphAlignment?
+        var indent = 0
+        var spacingBefore: Double?
+        var spacingAfter: Double?
+        var scale: Double = 1
+        var pendingAnchor: String?
+        var boldCount = 0
+        var italicCount = 0
+        var codeCount = 0
+        var hiddenCount = 0
+        var hiddenBlocks: [String] = []
+        var ignoreDepth = 0
+        var quoteDepth = 0
+        var listDepth = 0
+        var listStack: [(ordered: Bool, counter: Int)] = []
+        var inlineStack: [InlineState] = []
+        /// 当前块级容器的宽度比例，用于按 CSS 计算插图实际宽度。
+        var widthScale: CGFloat = 1
+        var widthStack: [CGFloat] = []
+        var hasHeading = false
+
+        func appendText(_ text: String) {
+            guard hiddenCount == 0, ignoreDepth == 0, !text.isEmpty else { return }
+            if let last = runs.last,
+               last.bold == (boldCount > 0),
+               last.italic == (italicCount > 0),
+               last.code == (codeCount > 0),
+               abs(last.scale - scale) < 0.001 {
+                runs[runs.count - 1].text += text
+            } else {
+                runs.append(SemanticRun(text: text,
+                                        bold: boldCount > 0,
+                                        italic: italicCount > 0,
+                                        code: codeCount > 0,
+                                        scale: scale))
+            }
+        }
+
+        func flush() {
+            guard !runs.isEmpty else { return }
+            builder.addParagraph(runs,
+                                 role: role,
+                                 anchor: pendingAnchor,
+                                 indent: indent + quoteDepth * 2,
+                                 alignment: alignment,
+                                 spacingBefore: spacingBefore,
+                                 spacingAfter: spacingAfter)
+            runs.removeAll()
+            pendingAnchor = nil
+        }
+
+        func resetBlockStyle() {
+            alignment = nil
+            indent = 0
+            spacingBefore = nil
+            spacingAfter = nil
+            scale = 1
+            role = .body
+        }
+
+        for token in tokens {
+            switch token {
+            case .text(let text):
+                // 只净化正文文本节点；代码块、隐藏内容与 head/script/style 保持原样。
+                if let textTransform, codeCount == 0, hiddenCount == 0, ignoreDepth == 0, role != .code {
+                    appendText(textTransform(text))
+                } else {
+                    appendText(text)
+                }
+
+            case .startTag(let name, let attributes, let selfClosing):
+                if ignoreDepth > 0 {
+                    if Self.ignoredTags.contains(name) { ignoreDepth += 1 }
+                    continue
+                }
+                if Self.voidIgnoredTags.contains(name) { continue }
+                if Self.ignoredTags.contains(name) {
+                    ignoreDepth += 1
+                    continue
+                }
+
+                let classes = Self.classes(of: attributes["class"])
+                let style = sheet.style(for: name, classes: classes, identifier: attributes["id"])
+
+                if name == "img" || name == "image" {
+                    flush()
+                    // 图片宽度 = 所在容器宽度比例 × 图片自身 CSS 宽度比例。
+                    let fraction = widthScale * CGFloat(style.widthPercent ?? 1)
+                    if let src = attributes["src"] ?? attributes["xlink:href"] ?? attributes["href"],
+                       let image = imageLoader(src) {
+                        builder.addImage(image, maxWidth: maxImageWidth, widthFraction: fraction)
+                    }
+                    continue
+                }
+                if name == "br" || name == "hr" {
+                    flush()
+                    continue
+                }
+
+                if Self.blockTags.contains(name) {
+                    if style.hidden {
+                        hiddenCount += 1
+                        hiddenBlocks.append(name)
+                    }
+                    flush()
+                    widthStack.append(widthScale)
+                    if let width = style.widthPercent {
+                        widthScale = max(0.05, widthScale * CGFloat(width))
+                    }
+                    alignment = style.alignment
+                    indent = Int((style.indentEm ?? 0).rounded())
+                    spacingBefore = style.marginBeforeEm
+                    spacingAfter = style.marginAfterEm
+                    scale = 1
+                    if let id = attributes["id"], !id.isEmpty { pendingAnchor = id }
+
+                    switch name {
+                    case "h1":
+                        role = .heading1
+                        hasHeading = true
+                    case "h2", "h3":
+                        role = .heading2
+                        hasHeading = true
+                    case "h4", "h5", "h6":
+                        role = .heading3
+                        hasHeading = true
+                    case "blockquote":
+                        role = .quote
+                        quoteDepth += 1
+                    case "pre":
+                        role = .code
+                    case "figcaption":
+                        role = .caption
+                    case "center":
+                        role = .body
+                        alignment = .center
+                    case "li":
+                        role = .listItem
+                        if let lastIndex = listStack.indices.last {
+                            let marker: String
+                            if listStack[lastIndex].ordered {
+                                marker = "\(listStack[lastIndex].counter). "
+                                listStack[lastIndex].counter += 1
+                            } else {
+                                marker = "• "
+                            }
+                            runs.append(SemanticRun(text: marker))
+                        } else {
+                            runs.append(SemanticRun(text: "• "))
+                        }
+                        indent += max(0, listDepth - 1)
+                    case "ul":
+                        listDepth += 1
+                        listStack.append((ordered: false, counter: 1))
+                        role = .body
+                    case "ol":
+                        listDepth += 1
+                        listStack.append((ordered: true, counter: 1))
+                        role = .body
+                    default:
+                        role = .body
+                    }
+                    continue
+                }
+
+                if name == "a", let id = attributes["id"], !id.isEmpty {
+                    builder.markAnchor(id)
+                }
+
+                var state = InlineState(tag: name, previousScale: scale)
+                switch name {
+                case "strong", "b":
+                    boldCount += 1
+                    state.bold = true
+                case "em", "i":
+                    italicCount += 1
+                    state.italic = true
+                case "code", "tt", "kbd", "samp":
+                    codeCount += 1
+                    state.code = true
+                default:
+                    break
+                }
+                if style.bold == true, !state.bold {
+                    boldCount += 1
+                    state.bold = true
+                }
+                if style.italic == true, !state.italic {
+                    italicCount += 1
+                    state.italic = true
+                }
+                if style.hidden, !state.hidden {
+                    hiddenCount += 1
+                    state.hidden = true
+                }
+                if let value = style.fontSizeScale { scale = value }
+                if !selfClosing {
+                    inlineStack.append(state)
+                }
+
+            case .endTag(let name):
+                if Self.ignoredTags.contains(name) {
+                    ignoreDepth = max(0, ignoreDepth - 1)
+                    continue
+                }
+                if Self.blockTags.contains(name) {
+                    flush()
+                    if hiddenBlocks.last == name {
+                        hiddenBlocks.removeLast()
+                        hiddenCount = max(0, hiddenCount - 1)
+                    }
+                    widthScale = widthStack.popLast() ?? 1
+                    switch name {
+                    case "blockquote":
+                        quoteDepth = max(0, quoteDepth - 1)
+                    case "ul", "ol":
+                        listDepth = max(0, listDepth - 1)
+                        if !listStack.isEmpty { listStack.removeLast() }
+                    default:
+                        break
+                    }
+                    resetBlockStyle()
+                    continue
+                }
+                if let index = inlineStack.lastIndex(where: { $0.tag == name }) {
+                    let state = inlineStack.remove(at: index)
+                    if state.bold { boldCount = max(0, boldCount - 1) }
+                    if state.italic { italicCount = max(0, italicCount - 1) }
+                    if state.code { codeCount = max(0, codeCount - 1) }
+                    if state.hidden { hiddenCount = max(0, hiddenCount - 1) }
+                    if abs(state.previousScale - scale) > 0.001 { scale = state.previousScale }
+                }
+            }
+        }
+
+        flush()
+        let result = builder.build()
+        return Output(attributed: result.attributed, anchors: result.anchors, hasHeading: hasHeading)
+    }
+
+    static func classes(of raw: String?) -> [String] {
+        guard let raw else { return [] }
+        return raw.split(whereSeparator: { $0.isWhitespace }).map { $0.lowercased() }
+    }
+
+    static func styleBlocks(_ html: String) -> String {
+        guard html.contains("<style") else { return "" }
+        let pattern = "(?is)<style[^>]*>(.*?)</style>"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return "" }
+        let ns = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: ns.length))
+        return matches.map { ns.substring(with: $0.range(at: 1)) }.joined(separator: "\n")
+    }
+}

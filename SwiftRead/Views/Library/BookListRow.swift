@@ -1,0 +1,121 @@
+import SwiftUI
+import UIKit
+
+/// 书架列表视图单元格：左侧封面，右侧书名、作者、当前章节、最后一章与真实阅读进度。
+struct BookListRow: View {
+    let book: Book
+    let chapterInfo: LibraryChapterInfoStore.Info?
+    let isLoadingChapters: Bool
+    let chapterLoadFailed: Bool
+
+    @EnvironmentObject private var appSettings: AppSettings
+
+    private var progress: Double {
+        min(max(book.totalProgress, 0), 1)
+    }
+
+    private var percentText: String {
+        "\(Int((progress * 100).rounded()))%"
+    }
+
+    private var currentChapterText: String {
+        guard book.hasStarted else { return "尚未开始阅读" }
+        // 每次渲染都根据最新 lastReadChapter 取标题，阅读后返回书架即可立即更新。
+        if let info = chapterInfo, info.titles.indices.contains(book.lastReadChapter) {
+            return "当前阅读：\(info.titles[book.lastReadChapter])"
+        }
+        if isLoadingChapters { return "当前阅读：正在获取…" }
+        return "当前阅读：第 \(book.lastReadChapter + 1) 章"
+    }
+
+    private var lastChapterText: String {
+        if let title = chapterInfo?.lastTitle, !title.isEmpty {
+            return "最后一章：\(title)"
+        }
+        if isLoadingChapters { return "最后一章：正在获取目录…" }
+        return chapterLoadFailed ? "最后一章：暂无目录" : "最后一章：等待加载"
+    }
+
+    /// 书名遵循阅读设置中的标题字体配置；缺失字体时由 FontProvider 回退系统字体。
+    private var bookTitleFont: Font {
+        let title = appSettings.defaults.chapterTitle
+        let size: CGFloat = 16.5
+        let font: UIFont
+        if title.followsBodyFont {
+            font = FontProvider.font(settings: appSettings.defaults, size: size, weight: .semibold)
+        } else {
+            font = FontProvider.font(fontID: title.resolvedTitleFontID,
+                                     customFontPostScriptName: title.titleCustomFontPostScriptName,
+                                     size: size,
+                                     weight: .semibold)
+        }
+        return Font(font)
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            BookCoverView(book: book, compact: true)
+                .frame(width: 76, height: 108)
+                .fixedSize()
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(book.title)
+                        .font(bookTitleFont)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    if book.isFavorite {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(Color(hex: "#C7A24B"))
+                    }
+                }
+
+                Text("作者：\(book.displayAuthor)")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Text(currentChapterText)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text(lastChapterText)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 8) {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.10))
+                            Capsule()
+                                .fill(Color(hex: appSettings.appAccentHex))
+                                .frame(width: max(0, proxy.size.width * progress))
+                        }
+                    }
+                    .frame(height: 4)
+
+                    Text(percentText)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .frame(width: 38, alignment: .trailing)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(minHeight: 128, alignment: .center)
+        .background(Color.clear)
+        .contentShape(Rectangle())
+    }
+}
