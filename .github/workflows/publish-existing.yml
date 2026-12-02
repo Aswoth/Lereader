@@ -1,0 +1,115 @@
+name: Publish Existing Build
+
+# macOS runner 排队时，直接复用某次成功构建的 IPA 产物发布 / 修正 Release，不重新编译。
+# 只跑 ubuntu，通常几十秒完成。
+#
+# 用途有两个：
+#   1. 排队太久，想先把已有产物发出去；
+#   2. 发布出来的标题 / 说明不对，想用仓库里的发布说明重新覆盖一次。
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '来源构建的 run_id（留空则自动取最近一次成功的 Build Unsigned IPA）'
+        required: false
+        default: ''
+      tag:
+        description: '发布到哪个 tag'
+        required: true
+        default: 'v1.0.0'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-existing.yml'
+      - 'docs/release-notes/**'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    name: Publish from artifact
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve source run
+        id: src
+        run: |
+          set -euo pipefail
+          RUN_ID="${{ inputs.run_id }}"
+          TAG="${{ inputs.tag }}"
+          [ -n "$TAG" ] || TAG="v1.0.0"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID="$(gh api \
+              "repos/${{ github.repository }}/actions/workflows/release.yml/runs?status=success&per_page=1" \
+              --jq '.workflow_runs[0].id')"
+          fi
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "没有找到可用的成功构建" >&2
+            exit 1
+          fi
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          VERSION="${TAG#v}"
+          NOTES="docs/release-notes/${VERSION}.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "缺少发布说明 $NOTES" >&2
+            exit 1
+          fi
+          echo "notes=$NOTES" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "来源 run: $RUN_ID → tag: $TAG → 说明: $NOTES"
+
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Lereader-*-unsigned
+          merge-multiple: true
+          run-id: ${{ steps.src.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: dist
+
+      - name: Inspect artifact
+        run: |
+          set -euo pipefail
+          ls -lh dist
+          IPA="$(ls dist/*.ipa | head -1)"
+          echo "sha256: $(sha256sum "$IPA" | awk '{print $1}')"
+          [ -f "$IPA.sha256" ] && echo "附带校验文件: $(cat "$IPA.sha256")"
+
+      - name: Publish release
+        env:
+          TAG: ${{ steps.src.outputs.tag }}
+          VERSION: ${{ steps.src.outputs.version }}
+          NOTES: ${{ steps.src.outputs.notes }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo "创建 Release $TAG"
+            gh release create "$TAG" \
+              --draft=false \
+              --prerelease=false \
+              --latest \
+              --title "闲阅 ${VERSION}" \
+              --notes-file "$NOTES"
+          fi
+          echo "同步标题 / 说明 / latest 标记"
+          gh release edit "$TAG" \
+            --draft=false \
+            --prerelease=false \
+            --latest \
+            --title "闲阅 ${VERSION}" \
+            --notes-file "$NOTES"
+          echo "上传（覆盖同名）附件"
+          gh release upload "$TAG" dist/* --clobber
+          echo "--- 最终状态 ---"
+          gh release view "$TAG" --json tagName,name,isDraft,isPrerelease,assets \
+            --jq '{tag:.tagName,name:.name,draft:.isDraft,prerelease:.isPrerelease,assets:[.assets[].name]}'
