@@ -92,23 +92,20 @@ jobs:
           NOTES: ${{ steps.src.outputs.notes }}
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            echo "创建 Release $TAG"
-            gh release create "$TAG" \
-              --draft=false \
-              --prerelease=false \
-              --latest \
-              --title "闲阅 ${VERSION}" \
-              --notes-file "$NOTES"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "删除旧 Release（保留 tag）后重建，修复因 tag 重建导致的孤儿发布"
+            gh release delete "$TAG" --yes
+            sleep 3
           fi
-          echo "同步标题 / 说明 / latest 标记"
-          gh release edit "$TAG" \
+          echo "创建 Release $TAG"
+          gh release create "$TAG" \
+            --verify-tag \
             --draft=false \
             --prerelease=false \
             --latest \
             --title "闲阅 ${VERSION}" \
             --notes-file "$NOTES"
-          echo "上传（覆盖同名）附件"
+          echo "上传附件"
           gh release upload "$TAG" dist/* --clobber
           echo "--- 最终状态 ---"
           gh release view "$TAG" --json tagName,name,isDraft,isPrerelease,assets \
