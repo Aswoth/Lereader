@@ -7,6 +7,8 @@ struct LegadoRuleContext {
     var variables: [String: String] = [:]
     /// 当前分析的书籍（详情/目录/正文规则里可用 key、bookUrl 等）
     var book: [String: String] = [:]
+    /// 当前章节（正文规则里可用 chapter.title / chapter.url）
+    var chapter: [String: String] = [:]
     var page: Int = 1
 }
 
@@ -32,8 +34,12 @@ enum LegadoRuleEngine {
                        in document: HTMLDocument,
                        context: LegadoRuleContext,
                        text: String? = nil) -> [String] {
-        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        // 阅读 3.0 的 `{{...}}` 模板：先展开再按普通规则处理。
+        if let expanded = expandTemplates(trimmed, item: nil, document: document, context: context) {
+            trimmed = expanded
+        }
         if let js = jsBody(trimmed) {
             return LegadoJavaScriptEngine.shared.evaluateRule(js,
                                                               document: document,
@@ -94,8 +100,11 @@ enum LegadoRuleEngine {
     static func values(_ rule: String,
                        in nodes: [HTMLNode],
                        context: LegadoRuleContext) -> [String] {
-        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        if let expanded = expandTemplates(trimmed, item: nil, document: nil, context: context) {
+            trimmed = expanded
+        }
         if let js = jsBody(trimmed) {
             return LegadoJavaScriptEngine.shared.evaluateRule(js,
                                                               nodes: nodes,
@@ -140,6 +149,14 @@ enum LegadoRuleEngine {
                     output = extractor(current).map { $0.textContent }
                     break
                 }
+                // 末步是属性名（`img@data-src`、`[property=og:image]@content`）时直接取属性，
+                // 不能当成标签名去找。
+                if index > 0,
+                   !current.isEmpty,
+                   current.contains(where: { $0.attribute(s) != nil }) {
+                    output = current.compactMap { $0.attribute(s) }
+                    break
+                }
                 current = HTMLDocument.descendantsMatching(s, in: current)
             }
             result = output.isEmpty ? current.map { $0.textContent } : output
@@ -149,6 +166,91 @@ enum LegadoRuleEngine {
         }
         return result.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+    }
+
+    // MARK: - 模板
+
+    /// 展开 `{{...}}` 模板。没有模板时返回 nil，避免无谓的字符串改写。
+    ///
+    /// 支持：
+    /// - `{{$.bookId}}`：当前书籍/条目对象的 JSONPath
+    /// - `{{source.getKey()}}` / `{{source.bookSourceUrl}}` / `{{source.name}}`
+    /// - `{{java.xxx(...)}}`：内联 JS 表达式
+    /// - `{{@@选择器@属性}}`：在当前文档上取值的表达式
+    static func expandTemplates(_ rule: String,
+                                item: Any?,
+                                document: HTMLDocument?,
+                                context: LegadoRuleContext) -> String? {
+        guard rule.contains("{{") else { return nil }
+        guard let regex = try? NSRegularExpression(pattern: "\\{\\{(.+?)\\}\\}",
+                                                   options: [.dotMatchesLineSeparators]) else { return nil }
+        let matches = regex.matches(in: rule, range: NSRange(location: 0, length: (rule as NSString).length))
+        guard !matches.isEmpty else { return nil }
+
+        var result = rule
+        for match in matches.reversed() {
+            guard match.numberOfRanges > 1,
+                  let innerRange = Range(match.range(at: 1), in: rule) else { continue }
+            let inner = String(rule[innerRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let value = templateValue(inner, item: item, document: document, context: context) else { continue }
+            if let fullRange = Range(match.range(at: 0), in: result) {
+                result.replaceSubrange(fullRange, with: value)
+            }
+        }
+        return result == rule ? nil : result
+    }
+
+    private static func templateValue(_ expression: String,
+                                      item: Any?,
+                                      document: HTMLDocument?,
+                                      context: LegadoRuleContext) -> String? {
+        if expression.hasPrefix("$") {
+            guard let item else { return "" }
+            return LegadoJSONPath.stringValues(expression, in: item).first ?? ""
+        }
+        if expression.hasPrefix("@@") {
+            guard let document else { return "" }
+            var body = String(expression.dropFirst(2))
+            var attribute = "text"
+            if let at = body.lastIndex(of: "@") {
+                attribute = String(body[body.index(after: at)...])
+                body = String(body[..<at])
+            }
+            // `[property~=update_time|status|category]`：多值取并集
+            var selectors = [body]
+            if let tilde = body.range(of: "~="), body.hasSuffix("]") {
+                let valueStart = tilde.upperBound
+                let valueEnd = body.index(before: body.endIndex)
+                let values = body[valueStart..<valueEnd].components(separatedBy: "|")
+                if values.count > 1 {
+                    selectors = values.map { "[property~=\($0)]" }
+                }
+            }
+            var collected: [String] = []
+            for selector in selectors {
+                let nodes = document.select(selector)
+                if attribute == "text" {
+                    collected.append(contentsOf: nodes.map { $0.textContent })
+                } else {
+                    collected.append(contentsOf: nodes.compactMap { $0.attribute(attribute) })
+                }
+            }
+            return collected.filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        if expression.hasPrefix("source.") {
+            let name = String(expression.dropFirst(7))
+            switch name {
+            case "getKey()", "bookSourceUrl", "key": return context.source.sourceURL
+            case "name", "getName()", "bookSourceName": return context.source.name
+            case "getVariable()", "getVariable": return ""
+            case "getHeaderMap()": return context.source.header
+            default: return ""
+            }
+        }
+        if expression.hasPrefix("java.") || expression.hasPrefix("(") {
+            return LegadoJavaScriptEngine.shared.evaluate(expression, result: "", context: context).first ?? ""
+        }
+        return nil
     }
 
     // MARK: - 解析辅助

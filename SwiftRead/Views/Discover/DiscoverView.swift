@@ -388,7 +388,8 @@ struct DiscoverView: View {
         guard let source = currentSource else { return }
         loadToken = UUID()
         categories = await BookSourceService.shared.categoriesAsync(for: source)
-        selectedCategory = categories.first
+        // 分组标题（url 为空）只作分隔，默认选中第一个真实可请求的分类。
+        selectedCategory = categories.first { !$0.url.isEmpty } ?? categories.first
         books = []
         errorMessage = nil
         if categories.isEmpty {

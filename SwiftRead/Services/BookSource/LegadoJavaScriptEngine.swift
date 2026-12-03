@@ -25,7 +25,7 @@ final class LegadoExecutionLog: ObservableObject {
 final class LegadoJavaScriptEngine {
     static let shared = LegadoJavaScriptEngine()
 
-    private let queue = DispatchQueue(label: "com.swiftread.legado.js", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.swiftread.legado.js", qos: .userInitiated, attributes: .concurrent)
     private let timeout: TimeInterval = 8
 
     func evaluateRule(_ code: String,
@@ -76,7 +76,9 @@ final class LegadoJavaScriptEngine {
             js.setObject(context.source.name, forKeyedSubscript: "sourceName" as NSString)
             js.setObject(context.book, forKeyedSubscript: "book" as NSString)
             js.setObject(context.variables, forKeyedSubscript: "vars" as NSString)
-            self.installJavaBridge(in: js)
+            self.installJavaBridge(in: js, source: context.source)
+            self.installPolyfills(in: js)
+            self.installScriptLibrary(in: js, source: context.source)
 
             let value = js.evaluateScript(trimmed)
             if let value, !value.isUndefined, !value.isNull {
@@ -114,7 +116,7 @@ final class LegadoJavaScriptEngine {
 
     /// 执行返回结构化数据的脚本（exploreUrl 的分组数组）。
     /// 兼容三种写法：直接返回数组、把结果放进 `result`、最后用 JSON.stringify 返回字符串。
-    func evaluateJSON(_ code: String) -> Any? {
+    func evaluateJSON(_ code: String, source: BookSource? = nil) -> Any? {
         var output: Any?
         let semaphore = DispatchSemaphore(value: 0)
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -132,7 +134,9 @@ final class LegadoJavaScriptEngine {
             let console = JSValue(newObjectIn: js)
             console?.setObject(consoleLog, forKeyedSubscript: "log" as NSString)
             js.setObject(console, forKeyedSubscript: "console" as NSString)
-            self.installJavaBridge(in: js)
+            self.installJavaBridge(in: js, source: source)
+            self.installPolyfills(in: js)
+            if let source { self.installScriptLibrary(in: js, source: source) }
 
             var jsonString: String?
             let value = js.evaluateScript(trimmed)
@@ -171,11 +175,114 @@ final class LegadoJavaScriptEngine {
 
     // MARK: - java.* 兼容层
 
-    private func installJavaBridge(in js: JSContext) {
-        let java = JSValue(newObjectIn: js)
-        let ajax: @convention(block) (String) -> String = { url in
-            (try? BookSourceNetwork.shared.fetchSync(urlString: url)) ?? ""
+    /// 注入 `Packages.*` 等运行时垫片。
+    ///
+    /// 阅读 3.0 的部分书源会用 `new Packages.java.util.ArrayList()` 收集结果，
+    /// JavaScriptCore 没有这个命名空间，不垫就会立刻抛异常。
+    private func installPolyfills(in js: JSContext) {
+        let prelude = """
+        var Packages = (typeof Packages === 'undefined') ? {} : Packages;
+        Packages.java = Packages.java || {};
+        Packages.java.util = Packages.java.util || {};
+        Packages.java.util.ArrayList = function () { return []; };
+        Packages.java.util.HashMap = function () { return {}; };
+        Packages.java.util.Arrays = { asList: function () { return Array.prototype.slice.call(arguments); } };
+        Packages.java.lang = Packages.java.lang || {};
+        Packages.java.lang.String = String;
+        Packages.java.lang.System = { currentTimeMillis: function () { return Date.now(); } };
+        var java = (typeof java === 'undefined') ? {} : java;
+        java.util = java.util || Packages.java.util;
+        java.lang = java.lang || Packages.java.lang;
+        var __vars = {};
+        java.__vars = __vars;
+        function __resp(raw) {
+            var o = {};
+            try { o = JSON.parse(raw) || {}; } catch (e) { o = {}; }
+            return {
+                code: o.code || 0,
+                body: function () { return o.body || ''; },
+                headers: function () { return o.headers || {}; },
+                toString: function () { return o.body || ''; }
+            };
         }
+        // java.get(key) 取书源变量；java.get(url, headers) 发 HTTP GET（阅读 3.0 的两种用法）。
+        java.get = function (a, b) {
+            if (b === undefined) { return __vars[a] || ''; }
+            return __resp(java.__http('GET', String(a), '', JSON.stringify(b || {})));
+        };
+        java.post = function (url, body, headers) {
+            return __resp(java.__http('POST', String(url), String(body === undefined ? '' : body),
+                                      JSON.stringify(headers || {})));
+        };
+        java.put = function (key, value) { __vars[key] = value; return value; };
+        java.log = function (m) { if (typeof console !== 'undefined' && console.log) console.log(m); };
+        java.timeFormat = function (ts) {
+            var d = new Date(Number(ts) || 0);
+            if (isNaN(d.getTime())) return '';
+            return d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate();
+        };
+        """
+        js.evaluateScript(prelude)
+    }
+
+    /// 注入 `jsLib`（书源自带的工具函数库）。
+    ///
+    /// 阅读 3.0 书源大量依赖 jsLib 里的 `cover()`、`words()`、`getCover()` 等函数，
+    /// 不注入的话这些规则会直接抛 `xxx is not defined`，表现为「分类能取、封面/详情为空」。
+    private func installScriptLibrary(in js: JSContext, source: BookSource) {
+        let library = source.string("jsLib")
+        guard !library.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        js.evaluateScript(library)
+    }
+
+    private func installJavaBridge(in js: JSContext, source: BookSource?) {
+        let java = JSValue(newObjectIn: js)
+        let baseHeaders = source.map { BookSourceService.shared.parseHeaders($0.header) } ?? [:]
+        let referer = source?.sourceURL
+        let ajax: @convention(block) (String) -> String = { url in
+            (try? BookSourceNetwork.shared.fetchSync(urlString: url,
+                                                     headers: baseHeaders,
+                                                     charset: source?.string("charset"))) ?? ""
+        }
+        // HTTP 响应对象：阅读 3.0 的 `java.get/post` 返回结构，调用方会 `.body()`。
+        let httpRequest: @convention(block) (String, String, String, String) -> String = { method, url, body, headersJSON in
+            var headers = baseHeaders
+            if let data = headersJSON.data(using: .utf8),
+               let extra = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                for (key, value) in extra { headers["\(key)"] = "\(value)" }
+            }
+            var payload: [String: Any] = ["code": 0, "body": "", "headers": [String: String]()]
+            do {
+                let response = try BookSourceNetwork.shared.fetchSyncResponse(urlString: url,
+                                                                             method: method,
+                                                                             body: body.isEmpty ? nil : body,
+                                                                             headers: headers,
+                                                                             referer: referer)
+                payload["code"] = response.statusCode
+                payload["body"] = response.text
+            } catch {
+                payload["body"] = ""
+                payload["code"] = -1
+                payload["error"] = error.localizedDescription
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let text = String(data: data, encoding: .utf8) else { return "{\"code\":-1,\"body\":\"\"}" }
+            return text
+        }
+        // 书源对象：`source.getKey()`、`source.getVariable()`、`source.name`
+        if let source {
+            let sourceObject = JSValue(newObjectIn: js)
+            let getKey: @convention(block) () -> String = { source.sourceURL }
+            let getVariable: @convention(block) () -> String = { "" }
+            let getName: @convention(block) () -> String = { source.name }
+            sourceObject?.setObject(source.sourceURL, forKeyedSubscript: "bookSourceUrl" as NSString)
+            sourceObject?.setObject(source.name, forKeyedSubscript: "bookSourceName" as NSString)
+            sourceObject?.setObject(getKey, forKeyedSubscript: "getKey" as NSString)
+            sourceObject?.setObject(getVariable, forKeyedSubscript: "getVariable" as NSString)
+            sourceObject?.setObject(getName, forKeyedSubscript: "getName" as NSString)
+            js.setObject(sourceObject, forKeyedSubscript: "source" as NSString)
+        }
+        java?.setObject(httpRequest, forKeyedSubscript: "__http" as NSString)
         let base64Decode: @convention(block) (String) -> String = { value in
             guard let data = Data(base64Encoded: value) else { return "" }
             return String(data: data, encoding: .utf8) ?? ""

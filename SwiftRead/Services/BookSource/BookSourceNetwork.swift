@@ -71,9 +71,19 @@ final class BookSourceNetwork {
             request.setValue(value, forHTTPHeaderField: key)
         }
         if let body, request.httpMethod == "POST" {
-            request.httpBody = body.data(using: .utf8)
-            if request.value(forHTTPHeaderField: "Content-Type") == nil {
-                request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            // 中文站点的搜索表单常要求 GBK 编码的请求体，用 UTF-8 提交会得到空结果。
+            let encoding = Self.encoding(forName: charset)
+            if encoding != .utf8 {
+                request.httpBody = Self.percentEncodedForm(body, encoding: encoding)
+                if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                    request.setValue("application/x-www-form-urlencoded; charset=\(charset ?? "utf-8")",
+                                     forHTTPHeaderField: "Content-Type")
+                }
+            } else {
+                request.httpBody = body.data(using: .utf8)
+                if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                    request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+                }
             }
         }
 
@@ -100,22 +110,38 @@ final class BookSourceNetwork {
     func fetchSync(urlString: String,
                    headers: [String: String] = [:],
                    charset: String? = nil) throws -> String {
-        var result: Result<String, Error>?
+        try fetchSyncResponse(urlString: urlString, headers: headers, charset: charset).text
+    }
+
+    /// 同步请求并返回完整响应（`java.get/post` 需要状态码与正文）。
+    func fetchSyncResponse(urlString: String,
+                           method: String = "GET",
+                           body: String? = nil,
+                           headers: [String: String] = [:],
+                           charset: String? = nil,
+                           referer: String? = nil) throws -> BookSourceResponse {
+        var result: Result<BookSourceResponse, Error>?
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached {
             do {
                 let response = try await BookSourceNetwork.shared.fetch(urlString: urlString,
+                                                                        method: method,
+                                                                        body: body,
                                                                         headers: headers,
-                                                                        charset: charset)
-                result = .success(response.text)
+                                                                        charset: charset,
+                                                                        referer: referer)
+                result = .success(response)
             } catch {
                 result = .failure(error)
             }
             semaphore.signal()
         }
-        semaphore.wait()
+        // 必须带超时：JS 里的 java.ajax 是同步调用的，站点无响应时不能把执行线程永久挂住。
+        if semaphore.wait(timeout: .now() + 15) == .timedOut {
+            throw BookSourceNetworkError.timeout
+        }
         switch result {
-        case .success(let text): return text
+        case .success(let response): return response
         case .failure(let error): throw error
         case .none: throw BookSourceNetworkError.transport("请求未完成")
         }
@@ -175,6 +201,51 @@ final class BookSourceNetwork {
         if let text = String(data: data, encoding: .utf8) { return text }
         if let text = decode(data, encodingName: "gb18030") { return text }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 表单体百分号编码：按目标字符集编码字节后再转义，保留 `&` `=` 分隔符。
+    static func percentEncodedForm(_ body: String, encoding: String.Encoding) -> Data? {
+        var output = ""
+        for pair in body.components(separatedBy: "&") {
+            if !output.isEmpty { output += "&" }
+            let parts = pair.components(separatedBy: "=")
+            var converted: [String] = []
+            for part in parts {
+                let data = part.data(using: encoding) ?? Data(part.utf8)
+                var encoded = ""
+                for byte in data {
+                    let scalar = Character(UnicodeScalar(byte))
+                    if byte < 128, scalar.isLetter || scalar.isNumber
+                        || "-._~*".contains(scalar) {
+                        encoded.append(scalar)
+                    } else if byte == 32 {
+                        encoded += "+"
+                    } else {
+                        encoded += String(format: "%%%02X", byte)
+                    }
+                }
+                converted.append(encoded)
+            }
+            output += converted.joined(separator: "=")
+        }
+        return output.data(using: .utf8)
+    }
+
+    static func encoding(forName name: String?) -> String.Encoding {
+        guard let name else { return .utf8 }
+        let lower = name.lowercased()
+        switch lower {
+        case "gb2312", "gbk", "gb18030", "gb_2312-80":
+            let cf = CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+            return String.Encoding(rawValue: cf)
+        case "big5", "big-5":
+            let cf = CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.big5.rawValue))
+            return String.Encoding(rawValue: cf)
+        default:
+            return .utf8
+        }
     }
 
     static func decode(_ data: Data, encodingName: String) -> String? {

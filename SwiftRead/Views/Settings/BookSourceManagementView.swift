@@ -64,6 +64,15 @@ struct BookSourceManagementView: View {
         .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索书源名称 / 地址")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    BookSourceCompatibilityView()
+                        .environmentObject(appSettings)
+                } label: {
+                    Image(systemName: "waveform.path.ecg")
+                }
+                .accessibilityLabel("兼容性检测")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showFileImporter = true
                 } label: {

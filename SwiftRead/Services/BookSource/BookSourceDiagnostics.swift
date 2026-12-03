@@ -1,0 +1,463 @@
+import Foundation
+import UIKit
+
+/// 书源兼容性检测结果中的单个测试项。
+struct DiagnosticStage: Codable, Identifiable {
+    enum Status: String, Codable {
+        case pass
+        case fail
+        case skip
+    }
+
+    var id: String { key }
+    let key: String
+    let title: String
+    var status: Status
+    var detail: String
+    var count: Int
+    var milliseconds: Int
+
+    var symbol: String {
+        switch status {
+        case .pass: return "checkmark.circle.fill"
+        case .fail: return "xmark.circle.fill"
+        case .skip: return "minus.circle"
+        }
+    }
+
+    var statusText: String {
+        switch status {
+        case .pass: return "成功"
+        case .fail: return "失败"
+        case .skip: return "未配置"
+        }
+    }
+}
+
+/// 单个书源的八项检测报告。
+struct SourceDiagnosticReport: Codable, Identifiable {
+    var id: String { sourceID }
+    let sourceID: String
+    let name: String
+    let sourceURL: String
+    /// 分类来源：行文本 / JSON 数组 / JS 脚本 / 无
+    let exploreKind: String
+    let jsLibBytes: Int
+    var stages: [DiagnosticStage]
+
+    func stage(_ key: String) -> DiagnosticStage? {
+        stages.first { $0.key == key }
+    }
+
+    var passCount: Int { stages.filter { $0.status == .pass }.count }
+    var failCount: Int { stages.filter { $0.status == .fail }.count }
+    /// 八项里未配置的项不计入分母。
+    var scored: Int { stages.filter { $0.status != .skip }.count }
+}
+
+/// 书源兼容性检测器。
+///
+/// 对每个书源真实跑完整链路：JSON → 分类 → 列表 → 封面 → 搜索 → 详情 → 目录 → 正文。
+/// 每一步单独计时、单独记错，避免把「请求失败 / 规则不匹配 / JS 异常」混成同一个空结果。
+@MainActor
+final class BookSourceDiagnostics: ObservableObject {
+    static let shared = BookSourceDiagnostics()
+
+    enum StageKey: String, CaseIterable {
+        case json, categories, books, cover, search, detail, toc, content
+
+        var title: String {
+            switch self {
+            case .json: return "JSON 解析"
+            case .categories: return "分类获取"
+            case .books: return "书籍列表"
+            case .cover: return "封面加载"
+            case .search: return "搜索"
+            case .detail: return "详情"
+            case .toc: return "目录"
+            case .content: return "正文"
+            }
+        }
+    }
+
+    @Published private(set) var isRunning = false
+    @Published private(set) var finished = 0
+    @Published private(set) var total = 0
+    @Published private(set) var reports: [SourceDiagnosticReport] = []
+    @Published private(set) var currentName = ""
+
+    /// 单步超时。网络慢的站点不应拖垮整轮检测。
+    nonisolated private static let stageTimeout: TimeInterval = 12
+    /// 同时检测的书源数量（每个书源内部仍是串行，避免对同一站点并发打太多请求）。
+    private let sourceConcurrency = 4
+
+    func run(sources: [BookSource], keyword: String? = nil) async {
+        guard !isRunning else { return }
+        isRunning = true
+        finished = 0
+        reports = []
+        total = sources.count
+        let keyword = keyword?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var index = 0
+        while index < sources.count {
+            let slice = Array(sources[index..<min(index + sourceConcurrency, sources.count)])
+            currentName = slice.map(\.name).joined(separator: "、")
+
+            // 每条书源跑在独立的非结构化任务里，只用轮询等待：
+            // 结构化并发在退出时会等所有子任务，一旦某条规则卡死整轮就永远收不回来。
+            let box = ReportBox()
+            let tasks = slice.map { source in
+                Task.detached(priority: .userInitiated) {
+                    let report = await Self.diagnose(source: source, keyword: keyword)
+                    box.store(report)
+                }
+            }
+            let deadline = Date().addingTimeInterval(150)
+            while box.count < tasks.count && Date() < deadline {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+            tasks.forEach { $0.cancel() }
+            let done = box.snapshot()
+            reports.append(contentsOf: done.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+            // 超时未返回的书源补一条说明，避免报告里凭空少一条。
+            for source in slice where !done.contains(where: { $0.sourceID == source.id.uuidString }) {
+                reports.append(timeoutReport(for: source))
+            }
+            finished += slice.count
+            index += sourceConcurrency
+            exportFiles()
+        }
+        reports.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        isRunning = false
+        currentName = ""
+        exportFiles()
+    }
+
+    private func timeoutReport(for source: BookSource) -> SourceDiagnosticReport {
+        let stages = StageKey.allCases.map { key in
+            DiagnosticStage(key: key.rawValue, title: key.title, status: .fail,
+                            detail: "整条链路超时未返回（>150s）", count: 0, milliseconds: 0)
+        }
+        return SourceDiagnosticReport(sourceID: source.id.uuidString,
+                                      name: source.name,
+                                      sourceURL: source.sourceURL,
+                                      exploreKind: "—",
+                                      jsLibBytes: source.string("jsLib").utf8.count,
+                                      stages: stages)
+    }
+
+    // MARK: - 单源检测
+
+    nonisolated private static func diagnose(source: BookSource, keyword: String?) async -> SourceDiagnosticReport {
+        var stages: [DiagnosticStage] = []
+
+        // 1) JSON 解析
+        let raw = source.jsonObject
+        let ruleGroups = ["ruleExplore", "ruleSearch", "ruleBookInfo", "ruleToc", "ruleContent"]
+            .filter { (raw[$0] as? [String: Any])?.isEmpty == false }
+        let jsLibBytes = source.string("jsLib").utf8.count
+        if raw.isEmpty {
+            stages.append(.init(key: "json", title: StageKey.json.title, status: .fail,
+                                detail: "原始 JSON 无法解析", count: 0, milliseconds: 0))
+        } else {
+            let detail = "规则组 \(ruleGroups.count)/5" + (jsLibBytes > 0 ? " · jsLib \(jsLibBytes) B" : "")
+            stages.append(.init(key: "json", title: StageKey.json.title,
+                                status: ruleGroups.isEmpty ? .fail : .pass,
+                                detail: detail, count: ruleGroups.count, milliseconds: 0))
+        }
+
+        // 2) 分类
+        let exploreRaw = source.exploreURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exploreKind: String
+        if LegadoExplore.isScript(exploreRaw) {
+            exploreKind = "JS 脚本"
+        } else if exploreRaw.hasPrefix("[") || exploreRaw.hasPrefix("{") {
+            exploreKind = "JSON 数组"
+        } else if exploreRaw.isEmpty {
+            exploreKind = "无"
+        } else {
+            exploreKind = "行文本"
+        }
+
+        var categories: [BookSourceCategory] = []
+        if exploreRaw.isEmpty {
+            stages.append(.init(key: "categories", title: StageKey.categories.title, status: .skip,
+                                detail: "未配置 exploreUrl", count: 0, milliseconds: 0))
+        } else {
+            let outcome = await Self.timed {
+                await Self.service.categoriesAsync(for: source)
+            }
+            categories = outcome.value ?? []
+            stages.append(Self.stage(key: .categories,
+                                ok: !categories.isEmpty,
+                                detail: categories.isEmpty
+                                    ? "解析到 0 个分类（\(exploreKind)）"
+                                    : "\(categories.count) 个分类，首个：\(categories.first?.name ?? "")",
+                                count: categories.count,
+                                ms: outcome.ms))
+        }
+
+        // 3) 书籍列表
+        var books: [RemoteBook] = []
+        if let category = categories.first(where: { !$0.url.isEmpty }) ?? categories.first {
+            let outcome = await Self.timed {
+                try await Self.service.books(in: category, source: source, page: 1, forceRefresh: true)
+            }
+            books = outcome.value ?? []
+            stages.append(Self.stage(key: .books,
+                                ok: !books.isEmpty,
+                                detail: books.isEmpty
+                                    ? (outcome.error?.localizedDescription ?? "0 本")
+                                    : "\(books.count) 本，首本：\(books.first?.name ?? "")",
+                                count: books.count,
+                                ms: outcome.ms))
+        } else {
+            stages.append(.init(key: "books", title: StageKey.books.title, status: .skip,
+                                detail: "没有可用分类", count: 0, milliseconds: 0))
+        }
+
+        // 4) 封面
+        if let book = books.first {
+            if book.coverURL.isEmpty {
+                stages.append(.init(key: "cover", title: StageKey.cover.title, status: .fail,
+                                    detail: "列表未返回封面地址", count: 0, milliseconds: 0))
+            } else {
+                let url = book.coverURL
+                let referer = book.bookURL.isEmpty ? source.sourceURL : book.bookURL
+                let outcome = await Self.timed {
+                    try await Self.checkCover(urlString: url, source: source, referer: referer)
+                }
+                let size = outcome.value ?? 0
+                stages.append(Self.stage(key: .cover,
+                                    ok: size > 0,
+                                    detail: size > 0
+                                        ? "\(url.prefix(60)) · \(size / 1024) KB"
+                                        : (outcome.error?.localizedDescription ?? "图片解码失败"),
+                                    count: size,
+                                    ms: outcome.ms))
+            }
+        } else {
+            stages.append(.init(key: "cover", title: StageKey.cover.title, status: .skip,
+                                detail: "没有书籍可测", count: 0, milliseconds: 0))
+        }
+
+        // 5) 搜索（用列表里第一本书的书名作为关键词，保证是真实可命中的查询）
+        if source.searchURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            stages.append(.init(key: "search", title: StageKey.search.title, status: .skip,
+                                detail: "未配置 searchUrl", count: 0, milliseconds: 0))
+        } else {
+            // 列表里的书名常带「(1-175)」「[精校]」这类后缀，直接用整串搜索会命中 0 条，
+            // 检测时先去掉括号后缀并截断，才是在模拟真实用户的搜索行为。
+            let rawQuery = keyword ?? books.first?.name ?? "小说"
+            let query = Self.searchKeyword(from: rawQuery)
+            let outcome = await Self.timed {
+                try await Self.service.search(keyword: query, source: source)
+            }
+            let hits = outcome.value ?? []
+            stages.append(Self.stage(key: .search,
+                                ok: !hits.isEmpty,
+                                detail: hits.isEmpty
+                                    ? (outcome.error?.localizedDescription ?? "0 条结果")
+                                    : "关键词「\(query)」→ \(hits.count) 条，首条：\(hits.first?.name ?? "")",
+                                count: hits.count,
+                                ms: outcome.ms))
+        }
+
+        // 6) 详情 / 7) 目录 / 8) 正文
+        if let book = books.first {
+            let detailOutcome = await Self.timed {
+                try await Self.service.detail(for: book, source: source)
+            }
+            let detail = detailOutcome.value
+            stages.append(Self.stage(key: .detail,
+                                ok: detail != nil,
+                                detail: detail.map {
+                                    "书名 \($0.name) · 作者 \($0.author.isEmpty ? "空" : $0.author) · 简介 \($0.intro.count) 字"
+                                } ?? (detailOutcome.error?.localizedDescription ?? "详情为空"),
+                                count: detail?.intro.count ?? 0,
+                                ms: detailOutcome.ms))
+
+            let chapters = detail?.chapters ?? []
+            stages.append(Self.stage(key: .toc,
+                                ok: !chapters.isEmpty,
+                                detail: chapters.isEmpty
+                                    ? "目录 0 章"
+                                    : "\(chapters.count) 章，首章：\(chapters.first?.name ?? "")",
+                                count: chapters.count,
+                                ms: detailOutcome.ms))
+
+            if let chapter = chapters.first {
+                let contentOutcome = await Self.timed {
+                    try await Self.service.content(for: chapter, book: book, source: source)
+                }
+                let text = contentOutcome.value?.text ?? ""
+                stages.append(Self.stage(key: .content,
+                                    ok: text.count >= 80,
+                                    detail: text.isEmpty
+                                        ? (contentOutcome.error?.localizedDescription ?? "正文为空")
+                                        : "\(text.count) 字，开头：\(text.prefix(24))…",
+                                    count: text.count,
+                                    ms: contentOutcome.ms))
+            } else {
+                stages.append(.init(key: "content", title: StageKey.content.title, status: .skip,
+                                    detail: "没有章节可测", count: 0, milliseconds: 0))
+            }
+        } else {
+            for key in [StageKey.detail, .toc, .content] {
+                stages.append(.init(key: key.rawValue, title: key.title, status: .skip,
+                                    detail: "没有书籍可测", count: 0, milliseconds: 0))
+            }
+        }
+
+        // 保证八项顺序固定
+        let ordered = StageKey.allCases.compactMap { key in stages.first { $0.key == key.rawValue } }
+        return SourceDiagnosticReport(sourceID: source.id.uuidString,
+                                      name: source.name,
+                                      sourceURL: source.sourceURL,
+                                      exploreKind: exploreKind,
+                                      jsLibBytes: jsLibBytes,
+                                      stages: ordered)
+    }
+
+    // MARK: - 封面
+
+    /// 把书名整理成适合搜索的关键词。
+    nonisolated static func searchKeyword(from name: String) -> String {
+        var text = name
+        if let range = text.range(of: "\\s*[（(\\[【][^）)\\]】]*[）)\\]】]\\s*$",
+                                  options: .regularExpression) {
+            text = String(text[..<range.lowerBound])
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count > 12 { text = String(text.prefix(12)) }
+        return text.isEmpty ? name : text
+    }
+
+    nonisolated private static func checkCover(urlString: String, source: BookSource, referer: String) async throws -> Int {
+        var headers = BookSourceService.shared.resolvedHeaders(for: source)
+        if headers.keys.first(where: { $0.lowercased() == "referer" }) == nil {
+            headers["Referer"] = referer
+        }
+        let response = try await BookSourceNetwork.shared.fetch(urlString: urlString,
+                                                                headers: headers,
+                                                                referer: referer)
+        guard let image = UIImage(data: response.data), image.size.width > 0 else {
+            throw BookSourceServiceError.ruleFailed("返回内容不是图片（\(response.data.count) B）")
+        }
+        return response.data.count
+    }
+
+    // MARK: - 工具
+
+    nonisolated private static var service: BookSourceService { BookSourceService.shared }
+
+    private struct Outcome<T> {
+        var value: T?
+        var error: Error?
+        var ms: Int
+    }
+
+    nonisolated private static func timed<T>(_ operation: @escaping () async throws -> T) async -> Outcome<T> {
+        let start = Date()
+        do {
+            let value = try await withTimeout(stageTimeout, operation)
+            return Outcome(value: value, error: nil, ms: Int(Date().timeIntervalSince(start) * 1000))
+        } catch {
+            return Outcome(value: nil, error: error, ms: Int(Date().timeIntervalSince(start) * 1000))
+        }
+    }
+
+    /// 跨任务收集检测结果（非结构化任务 + 轮询等待）。
+    private final class ReportBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [SourceDiagnosticReport] = []
+
+        var count: Int {
+            lock.lock(); defer { lock.unlock() }
+            return items.count
+        }
+
+        func store(_ report: SourceDiagnosticReport) {
+            lock.lock(); items.append(report); lock.unlock()
+        }
+
+        func snapshot() -> [SourceDiagnosticReport] {
+            lock.lock(); defer { lock.unlock() }
+            return items
+        }
+    }
+
+    /// 非结构化超时：结构化的 TaskGroup 在退出时会等待所有子任务，
+    /// 一旦某个规则卡在同步 JS 或 DNS 上就永远收不回来（检测会一直停在某一批）。
+    nonisolated private static func withTimeout<T>(_ seconds: TimeInterval,
+                                                  _ operation: @escaping () async throws -> T) async throws -> T {
+        let gate = ResumeGate()
+        return try await withCheckedThrowingContinuation { continuation in
+            let work = Task.detached {
+                do {
+                    let value = try await operation()
+                    if gate.claim() { continuation.resume(returning: value) }
+                } catch {
+                    if gate.claim() { continuation.resume(throwing: error) }
+                }
+            }
+            // 计时器必须放在 GCD：书源引擎里有同步 JS 与同步 HTTP，会占住协作线程池，
+            // 超时任务如果也排在协作池上就永远轮不到，检测会整批卡死。
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) {
+                if gate.claim() {
+                    work.cancel()
+                    continuation.resume(throwing: BookSourceServiceError.ruleFailed("超时（\(Int(seconds)) 秒）"))
+                }
+            }
+        }
+    }
+
+    /// 保证 continuation 只被恢复一次（结果与超时竞争）。
+    private final class ResumeGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var used = false
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if used { return false }
+            used = true
+            return true
+        }
+    }
+
+    nonisolated private static func stage(key: StageKey,
+                       ok: Bool,
+                       detail: String,
+                       count: Int,
+                       ms: Int) -> DiagnosticStage {
+        DiagnosticStage(key: key.rawValue, title: key.title,
+                        status: ok ? .pass : .fail,
+                        detail: detail, count: count, milliseconds: ms)
+    }
+
+    // MARK: - 导出
+
+    /// 把检测结果写到 Documents，便于导出与回归比对。
+    private func exportFiles() {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        if let data = try? encoder.encode(reports) {
+            try? data.write(to: dir.appendingPathComponent("书源兼容性检测.json"), options: .atomic)
+        }
+        var lines: [String] = []
+        lines.append("| 书源 | JSON | 分类 | 列表 | 封面 | 搜索 | 详情 | 目录 | 正文 |")
+        lines.append("|---|---|---|---|---|---|---|---|---|")
+        for report in reports {
+            var row = ["| \(report.name)"]
+            for key in StageKey.allCases {
+                row.append(report.stage(key.rawValue)?.statusText ?? "-")
+            }
+            lines.append(row.joined(separator: " | ") + " |")
+        }
+        let text = lines.joined(separator: "\n")
+        try? text.write(to: dir.appendingPathComponent("书源兼容性检测.md"),
+                        atomically: true, encoding: .utf8)
+    }
+}

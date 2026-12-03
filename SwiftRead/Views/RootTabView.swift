@@ -79,6 +79,11 @@ struct RootTabView: View {
         // 冷启动时系统可能在视图出现前就投递了 URL，这里兜底触发一次。
         .task {
             if !openCenter.pending.isEmpty { selection = .library }
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "debugCompatReport") {
+                await BookSourceDiagnostics.shared.run(sources: BookSourceStore.shared.sources)
+            }
+            #endif
         }
     }
 

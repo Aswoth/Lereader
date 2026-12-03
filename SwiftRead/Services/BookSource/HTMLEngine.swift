@@ -320,10 +320,16 @@ final class HTMLDocument {
         if step.hasPrefix("css:") {
             return CSSSelector.select(String(step.dropFirst(4)), in: nodes)
         }
-        // 默认规则同样允许 CSS 后代选择器（`.bookname a`、`.u-list li`）与伪类，
-        // 这类写法在阅读 3.0 书源里非常普遍。
-        if step.contains(" ") || step.contains(":eq(") || step.contains(":contains(") {
+        // 默认规则同样允许 CSS 后代选择器（`.bookname a`、`.u-list li`）、
+        // 属性选择器（`li[class~=volume_chapter]`）与伪类，这类写法在阅读 3.0 书源里非常普遍。
+        if step.contains(" ") || step.contains("[") || step.contains(":eq(") || step.contains(":contains(") {
             return CSSSelector.select(step, in: nodes)
+        }
+        // `text.下一章`：按文本内容定位元素（阅读 3.0 的文本选择器）
+        if step.hasPrefix("text.") {
+            let target = String(step.dropFirst(5))
+            let pool = nodes.flatMap { $0.descendants() }
+            return pool.filter { $0.ownTextForSelector == target }
         }
         var selector = step
         var index: Int?
@@ -389,7 +395,16 @@ final class HTMLDocument {
                 }
             case "src":
                 return nodes.compactMap { node in
-                    guard let value = node.attribute("src") else { return nil }
+                    // 懒加载：`src` 是占位图时回退到 data-* 属性，这在书源站点里非常常见。
+                    let candidates = ["src", "data-src", "data-original", "data-lazy-src", "data-echo"]
+                    var value = ""
+                    for key in candidates {
+                        guard let raw = node.attribute(key), !raw.isEmpty else { continue }
+                        if key == "src", raw.contains("blank") || raw.hasPrefix("data:image") { continue }
+                        value = raw
+                        break
+                    }
+                    guard !value.isEmpty else { return nil }
                     return HTMLNode.textNode(HTMLDocument.resolveURL(value, base: node))
                 }
             case "html":
@@ -421,6 +436,11 @@ final class HTMLDocument {
 }
 
 extension HTMLNode {
+    /// `text.下一章` 这类文本选择器比较用：实体解码后的自身文本。
+    var ownTextForSelector: String {
+        HTMLDocument.decodeEntities(ownText).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func textNode(_ text: String) -> HTMLNode {
         let node = HTMLNode(tag: "#text")
         node.text = text
@@ -435,6 +455,8 @@ enum CSSSelector {
         var base: String
         var eq: Int?
         var contains: String?
+        /// 属性选择器：(属性名, 运算符, 值)，运算符支持 `=` `*=` `^=` `$=`
+        var attributes: [(String, String, String)] = []
     }
 
     static func select(_ expression: String, in nodes: [HTMLNode]) -> [HTMLNode] {
@@ -482,6 +504,27 @@ enum CSSSelector {
         var body = token
         var eq: Int?
         var contains: String?
+        var attributes: [(String, String, String)] = []
+
+        // 属性选择器：`ul[class="novel_list"]`、`a[href*=book]`
+        while let open = body.firstIndex(of: "["),
+              let close = body[open...].firstIndex(of: "]") {
+            let inner = String(body[body.index(after: open)..<close])
+            if let equals = inner.firstIndex(of: "=") {
+                var name = String(inner[..<equals]).trimmingCharacters(in: .whitespaces)
+                var op = "="
+                if name.hasSuffix("*") || name.hasSuffix("^") || name.hasSuffix("$") {
+                    op = String(name.removeLast()) + "="
+                }
+                let value = String(inner[inner.index(after: equals)...])
+                    .trimmingCharacters(in: .whitespaces)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                attributes.append((name, op, value))
+            } else if !inner.isEmpty {
+                attributes.append((inner.trimmingCharacters(in: .whitespaces), "exists", ""))
+            }
+            body.removeSubrange(open...close)
+        }
 
         if let eqRange = body.range(of: ":eq("),
            let close = body[eqRange.upperBound...].firstIndex(of: ")") {
@@ -493,11 +536,22 @@ enum CSSSelector {
             contains = String(body[containRange.upperBound..<close])
             body.removeSubrange(containRange.lowerBound..<body.index(after: close))
         }
-        return Token(base: body, eq: eq, contains: contains)
+        return Token(base: body, eq: eq, contains: contains, attributes: attributes)
     }
 
     private static func matches(_ node: HTMLNode, token: Token) -> Bool {
         if let contains = token.contains, !node.textContent.contains(contains) { return false }
+        for (name, op, value) in token.attributes {
+            let actual = node.attribute(name) ?? ""
+            switch op {
+            case "exists": if actual.isEmpty { return false }
+            case "*=": if !actual.contains(value) { return false }
+            case "~=": if !actual.split(whereSeparator: { $0 == " " }).contains(Substring(value)) { return false }
+            case "^=": if !actual.hasPrefix(value) { return false }
+            case "$=": if !actual.hasSuffix(value) { return false }
+            default: if actual.caseInsensitiveCompare(value) != .orderedSame { return false }
+            }
+        }
         let body = token.base
         if body.isEmpty || body == "*" { return true }
         if body.hasPrefix(".") { return node.hasClass(String(body.dropFirst())) }
