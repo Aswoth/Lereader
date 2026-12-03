@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 
 struct BookSourceResponse {
     let data: Data
@@ -36,8 +37,9 @@ final class BookSourceNetwork {
 
     private init() {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 30
+        let timeout = TimeInterval(BookSourceRuntime.shared.requestTimeout)
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout + 10
         config.httpShouldSetCookies = true
         config.httpCookieAcceptPolicy = .always
         config.httpCookieStorage = .shared
@@ -51,13 +53,14 @@ final class BookSourceNetwork {
                body: String? = nil,
                headers: [String: String] = [:],
                charset: String? = nil,
-               referer: String? = nil) async throws -> BookSourceResponse {
+               referer: String? = nil,
+               allowChallengeRetry: Bool = true) async throws -> BookSourceResponse {
         guard let url = Self.makeURL(urlString) else {
             throw BookSourceNetworkError.invalidURL(urlString)
         }
         var request = URLRequest(url: url)
         request.httpMethod = method.uppercased() == "POST" ? "POST" : "GET"
-        request.timeoutInterval = 20
+        request.timeoutInterval = TimeInterval(BookSourceRuntime.shared.requestTimeout)
 
         var merged = headers
         // 浏览器 UA 兜底，避免大量站点直接返回 403。
@@ -95,6 +98,17 @@ final class BookSourceNetwork {
             guard !data.isEmpty else { throw BookSourceNetworkError.emptyResponse }
             let finalURL = response.url ?? url
             let text = Self.decode(data, charset: charset, response: response)
+
+            // 部分站点先返回一段「设置 cookie 再 reload」的挑战页（中文站很常见）。
+            // 这不是登录验证，而是站点自己的反爬脚本，按其脚本算出的 cookie 重试一次即可。
+            if allowChallengeRetry, Self.isCookieChallenge(text),
+               let cookies = Self.solveCookieChallenge(text, url: finalURL), !cookies.isEmpty {
+                Self.store(cookies: cookies, url: finalURL)
+                return try await fetch(urlString: urlString, method: method, body: body,
+                                       headers: headers, charset: charset, referer: referer,
+                                       allowChallengeRetry: false)
+            }
+
             return BookSourceResponse(data: data, text: text, finalURL: finalURL,
                                       statusCode: (response as? HTTPURLResponse)?.statusCode ?? 200)
         } catch let error as BookSourceNetworkError {
@@ -103,6 +117,72 @@ final class BookSourceNetwork {
             throw BookSourceNetworkError.timeout
         } catch {
             throw BookSourceNetworkError.transport(error.localizedDescription)
+        }
+    }
+
+    // MARK: - Cookie 挑战页
+
+    /// 判断是否是「设置 cookie 后 reload」的挑战页。
+    static func isCookieChallenge(_ html: String) -> Bool {
+        guard html.utf8.count < 4000 else { return false }
+        let lower = html.lowercased()
+        return lower.contains("document.cookie") && lower.contains("location.reload")
+    }
+
+    /// 执行页面自带的 cookie 脚本，取出要写入的键值。
+    ///
+    /// 只做「把站点自己的脚本文本跑一遍」这件事，不构造任何伪造凭据，
+    /// 也不绕过登录状态；算不出来就返回 nil，由上层按站点拦截处理。
+    static func solveCookieChallenge(_ html: String, url: URL) -> [String: String]? {
+        guard let scriptStart = html.range(of: "<script>"),
+              let scriptEnd = html.range(of: "</script>", range: scriptStart.upperBound..<html.endIndex) else {
+            return nil
+        }
+        let code = String(html[scriptStart.upperBound..<scriptEnd.lowerBound])
+        guard let js = JSContext() else { return nil }
+
+        // 用一个最小的 document/location 垫片承接脚本写入的 cookie，
+        // 不能按 `;` 正则切分——cookie 值本身常带 `; expires=` 这类属性。
+        js.evaluateScript("""
+        var __cookies = [];
+        var __body = { innerHTML: '' };
+        var document = { body: __body, cookie: '' };
+        Object.defineProperty(document, 'cookie', {
+            get: function () { return __cookies.join('; '); },
+            set: function (v) { __cookies.push(String(v)); }
+        });
+        var location = { reload: function () {}, href: '', replace: function () {} };
+        var window = this;
+        """)
+        js.evaluateScript(code)
+
+        guard let raw = js.objectForKeyedSubscript("__cookies")?.toArray() as? [String] else { return nil }
+        var cookies: [String: String] = [:]
+        for item in raw {
+            // 一条 Set-Cookie 形如 `name=value; expires=...; path=/`，只取第一段。
+            let head = item.components(separatedBy: ";").first ?? item
+            guard let equals = head.firstIndex(of: "=") else { continue }
+            let name = String(head[..<equals]).trimmingCharacters(in: .whitespaces)
+            let value = String(head[head.index(after: equals)...]).trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, !value.isEmpty else { continue }
+            cookies[name] = value
+        }
+        return cookies.isEmpty ? nil : cookies
+    }
+
+    static func store(cookies: [String: String], url: URL) {
+        guard let host = url.host else { return }
+        for (name, value) in cookies {
+            var properties: [HTTPCookiePropertyKey: Any] = [
+                .name: name,
+                .value: value,
+                .domain: host,
+                .path: "/",
+            ]
+            properties[.expires] = Date().addingTimeInterval(86_400)
+            if let cookie = HTTPCookie(properties: properties) {
+                HTTPCookieStorage.shared.setCookie(cookie)
+            }
         }
     }
 
@@ -137,7 +217,9 @@ final class BookSourceNetwork {
             semaphore.signal()
         }
         // 必须带超时：JS 里的 java.ajax 是同步调用的，站点无响应时不能把执行线程永久挂住。
-        if semaphore.wait(timeout: .now() + 15) == .timedOut {
+        // JS 里的同步请求比普通请求多给 5 秒余量，但同样受「超时时间」设置支配。
+        let syncTimeout = TimeInterval(BookSourceRuntime.shared.requestTimeout) + 5
+        if semaphore.wait(timeout: .now() + syncTimeout) == .timedOut {
             throw BookSourceNetworkError.timeout
         }
         switch result {

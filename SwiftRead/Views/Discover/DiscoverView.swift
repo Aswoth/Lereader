@@ -173,7 +173,7 @@ struct DiscoverView: View {
                         detailBook = book
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
-                            RemoteCoverView(urlString: book.coverURL)
+                            RemoteCoverView(urlString: book.coverURL, sourceID: book.sourceID, referer: book.bookURL)
                                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
                             Text(book.name)
                                 .font(.system(size: 13, weight: .medium))
@@ -205,7 +205,7 @@ struct DiscoverView: View {
                         detailBook = book
                     } label: {
                         HStack(alignment: .top, spacing: 12) {
-                            RemoteCoverView(urlString: book.coverURL, compact: true)
+                            RemoteCoverView(urlString: book.coverURL, compact: true, sourceID: book.sourceID, referer: book.bookURL)
                                 .frame(width: 68, height: 96)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(book.name)
@@ -425,6 +425,9 @@ struct DiscoverView: View {
 struct RemoteCoverView: View {
     let urlString: String
     var compact: Bool = false
+    /// 书源上下文：封面请求要带上该书的 UA / Referer，否则会遇到反盗链 HTML。
+    var sourceID: UUID? = nil
+    var referer: String? = nil
     @State private var image: UIImage?
     @State private var failed = false
 
@@ -450,23 +453,15 @@ struct RemoteCoverView: View {
     private func load() async {
         failed = false
         image = nil
-        guard let url = URL(string: urlString), !urlString.isEmpty else {
+        guard !urlString.isEmpty else {
             failed = true
             return
         }
-        if let cached = RemoteImageCache.shared.image(for: url) {
-            image = cached
-            return
-        }
-        do {
-            let (data, _) = try await URLSession.shared.data(from: url)
-            if let decoded = UIImage(data: data) {
-                RemoteImageCache.shared.store(decoded, for: url)
-                image = decoded
-            } else {
-                failed = true
-            }
-        } catch {
+        let loaded = await BookSourceImageLoader.shared
+            .image(for: urlString, sourceID: sourceID, referer: referer)
+        if let loaded {
+            image = loaded
+        } else {
             failed = true
         }
     }
@@ -502,7 +497,7 @@ struct RemoteBookDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(alignment: .top, spacing: 14) {
-                        RemoteCoverView(urlString: detail?.coverURL ?? book.coverURL, compact: true)
+                        RemoteCoverView(urlString: detail?.coverURL ?? book.coverURL, compact: true, sourceID: book.sourceID, referer: book.bookURL)
                             .frame(width: 92, height: 130)
                         VStack(alignment: .leading, spacing: 6) {
                             Text(detail?.name ?? book.name)
