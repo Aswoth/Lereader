@@ -40,6 +40,16 @@ enum LegadoRuleEngine {
         if let expanded = expandTemplates(trimmed, item: nil, document: document, context: context) {
             trimmed = expanded
         }
+        // XPath 走独立引擎，不能丢给 CSS 解析器。
+        if XPathEngine.isXPath(trimmed) {
+            let (selector, xpathRegex, xpathReplacement) = splitRegex(trimmed)
+            var output = XPathEngine.evaluate(selector, in: document.root).map { $0.textContent }
+            if let xpathRegex {
+                output = output.map { applyRegex($0, pattern: xpathRegex, replacement: xpathReplacement) }
+            }
+            return output.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
         if let js = jsBody(trimmed) {
             return LegadoJavaScriptEngine.shared.evaluateRule(js,
                                                               document: document,
@@ -104,6 +114,18 @@ enum LegadoRuleEngine {
         guard !trimmed.isEmpty else { return [] }
         if let expanded = expandTemplates(trimmed, item: nil, document: nil, context: context) {
             trimmed = expanded
+        }
+        if XPathEngine.isXPath(trimmed) {
+            let (selector, xpathRegex, xpathReplacement) = splitRegex(trimmed)
+            var output: [String] = []
+            for node in nodes {
+                output.append(contentsOf: XPathEngine.evaluate(selector, in: node).map { $0.textContent })
+            }
+            if let xpathRegex {
+                output = output.map { applyRegex($0, pattern: xpathRegex, replacement: xpathReplacement) }
+            }
+            return output.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
         }
         if let js = jsBody(trimmed) {
             return LegadoJavaScriptEngine.shared.evaluateRule(js,

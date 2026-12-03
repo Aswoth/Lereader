@@ -78,6 +78,7 @@ final class LegadoJavaScriptEngine {
             js.setObject(context.variables, forKeyedSubscript: "vars" as NSString)
             self.installJavaBridge(in: js, source: context.source)
             self.installPolyfills(in: js)
+            JsoupBridge.install(in: js)
             self.installScriptLibrary(in: js, source: context.source)
 
             let value = js.evaluateScript(trimmed)
@@ -136,6 +137,7 @@ final class LegadoJavaScriptEngine {
             js.setObject(console, forKeyedSubscript: "console" as NSString)
             self.installJavaBridge(in: js, source: source)
             self.installPolyfills(in: js)
+            JsoupBridge.install(in: js)
             if let source { self.installScriptLibrary(in: js, source: source) }
 
             var jsonString: String?

@@ -316,6 +316,19 @@ final class HTMLDocument {
         return current
     }
 
+    /// 选择节点，支持 `A&&B` 这种多选择器合并（阅读 3.0 的目录规则常用）。
+    func selectMerged(_ selector: String) -> [HTMLNode] {
+        guard selector.contains("&&") else { return select(selector) }
+        var merged: [HTMLNode] = []
+        for part in selector.components(separatedBy: "&&") {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            merged.append(contentsOf: select(trimmed))
+        }
+        var seen = Set<ObjectIdentifier>()
+        return merged.filter { seen.insert(ObjectIdentifier($0)).inserted }
+    }
+
     static func descendantsMatching(_ step: String, in nodes: [HTMLNode]) -> [HTMLNode] {
         if step.hasPrefix("css:") {
             return CSSSelector.select(String(step.dropFirst(4)), in: nodes)
@@ -333,11 +346,12 @@ final class HTMLDocument {
         }
         var selector = step
         var index: Int?
-        // 形如 tag.div.0 / div.1：末尾数字作为序号
-        let parts = selector.split(separator: ".").map(String.init)
-        if parts.count >= 2, let last = parts.last, let number = Int(last) {
+        // 形如 tag.div.0 / div.1 / .clearfix.1：末尾数字是序号。
+        // 这里必须按最后一个点截断，不能 split 后重组，否则 `.clearfix.1` 会丢掉前缀的点。
+        if let dot = selector.range(of: ".", options: .backwards),
+           let number = Int(String(selector[dot.upperBound...])) {
             index = number
-            selector = parts.dropLast().joined(separator: ".")
+            selector = String(selector[..<dot.lowerBound])
         }
         var matched: [HTMLNode] = []
         for node in nodes {

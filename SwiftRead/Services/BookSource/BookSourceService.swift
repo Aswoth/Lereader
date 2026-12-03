@@ -339,7 +339,7 @@ final class BookSourceService {
                                         book: ["name": book.name, "author": book.author,
                                                "bookUrl": book.bookURL, "origin": book.bookURL])
 
-        var nodes = document.select(listRule)
+        var nodes = document.selectMerged(listRule)
         // 目录用 JS 生成时，脚本可能返回 HTML 片段数组，也可能返回结构化对象数组。
         if nodes.isEmpty, let js = LegadoRuleEngine.jsBody(listRule) {
             let fragments = LegadoJavaScriptEngine.shared
@@ -519,7 +519,7 @@ final class BookSourceService {
 
         // 3) HTML 选择器
         let document = HTMLDocument.parse(response.text)
-        let nodes = document.select(bookListRule)
+        let nodes = document.selectMerged(bookListRule)
         guard !nodes.isEmpty else { throw BookSourceServiceError.emptyResult }
         return nodes.compactMap { node in
             makeBook(fromNode: node, rule: rule, context: context,

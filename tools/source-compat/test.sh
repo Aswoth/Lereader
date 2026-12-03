@@ -1,0 +1,15 @@
+#!/bin/bash
+# 离线单元测试：XPath / jsoup / 规则路由 / JSONPath。
+# 不访问网络，编译同一套引擎源码后直接跑断言。
+set -e
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+cp "$ROOT/SwiftRead/Models/BookSource.swift" "$WORK/"
+cp "$ROOT/SwiftRead/Services/BookSource/"{LegadoCompat,XPathEngine,JsoupBridge,HTMLEngine,LegadoRuleEngine,LegadoJavaScriptEngine,BookSourceNetwork,BookSourceService}.swift "$WORK/"
+cp "$ROOT/tools/source-compat/tests/UnitTests.swift" "$WORK/"
+
+swiftc -O -o "$WORK/tests" "$WORK"/*.swift
+"$WORK/tests"
