@@ -10,10 +10,25 @@ struct SettingsView: View {
 
     @State private var showReadingSettings = false
     @State private var showAbout = false
+    @StateObject private var sourceStore = BookSourceStore.shared
 
     var body: some View {
         NavigationStack {
             List {
+                // 书源管理固定第一行，位于所有设置项之前。
+                Section {
+                    NavigationLink {
+                        BookSourceManagementView()
+                            .environmentObject(appSettings)
+                    } label: {
+                        entryRow(icon: "server.rack",
+                                 title: "书源管理",
+                                 subtitle: sourceStore.enabledCount > 0
+                                    ? "已启用 \(sourceStore.enabledCount) 个书源"
+                                    : "导入阅读 3.0 书源，开启发现页")
+                    }
+                }
+
                 Section {
                     NavigationLink {
                         AppearanceSettingsView()

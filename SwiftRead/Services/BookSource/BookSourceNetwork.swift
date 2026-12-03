@@ -1,0 +1,200 @@
+import Foundation
+
+struct BookSourceResponse {
+    let data: Data
+    let text: String
+    let finalURL: URL
+    let statusCode: Int
+}
+
+enum BookSourceNetworkError: LocalizedError {
+    case invalidURL(String)
+    case httpStatus(Int)
+    case emptyResponse
+    case decodingFailed
+    case transport(String)
+    case timeout
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL(let s): return "无效的地址：\(s)"
+        case .httpStatus(let code): return "服务器返回 HTTP \(code)"
+        case .emptyResponse: return "服务器返回了空内容"
+        case .decodingFailed: return "无法解码响应内容（编码不受支持）"
+        case .transport(let m): return "网络请求失败：\(m)"
+        case .timeout: return "网络请求超时"
+        }
+    }
+}
+
+/// 书源统一网络层：负责请求头、Cookie、GET/POST、编码识别、超时与重定向。
+final class BookSourceNetwork {
+    static let shared = BookSourceNetwork()
+
+    private let session: URLSession
+    private let cookieStorage = HTTPCookieStorage.shared
+
+    private init() {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 30
+        config.httpShouldSetCookies = true
+        config.httpCookieAcceptPolicy = .always
+        config.httpCookieStorage = .shared
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        session = URLSession(configuration: config)
+    }
+
+    /// 书源请求。`charset` 来自书源规则里的编码声明（如 gb2312）。
+    func fetch(urlString: String,
+               method: String = "GET",
+               body: String? = nil,
+               headers: [String: String] = [:],
+               charset: String? = nil,
+               referer: String? = nil) async throws -> BookSourceResponse {
+        guard let url = Self.makeURL(urlString) else {
+            throw BookSourceNetworkError.invalidURL(urlString)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method.uppercased() == "POST" ? "POST" : "GET"
+        request.timeoutInterval = 20
+
+        var merged = headers
+        // 浏览器 UA 兜底，避免大量站点直接返回 403。
+        if merged.keys.first(where: { $0.lowercased() == "user-agent" }) == nil {
+            merged["User-Agent"] = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        }
+        if let referer, merged.keys.first(where: { $0.lowercased() == "referer" }) == nil {
+            merged["Referer"] = referer
+        }
+        for (key, value) in merged {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        if let body, request.httpMethod == "POST" {
+            request.httpBody = body.data(using: .utf8)
+            if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            }
+        }
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200..<400).contains(http.statusCode) {
+                throw BookSourceNetworkError.httpStatus(http.statusCode)
+            }
+            guard !data.isEmpty else { throw BookSourceNetworkError.emptyResponse }
+            let finalURL = response.url ?? url
+            let text = Self.decode(data, charset: charset, response: response)
+            return BookSourceResponse(data: data, text: text, finalURL: finalURL,
+                                      statusCode: (response as? HTTPURLResponse)?.statusCode ?? 200)
+        } catch let error as BookSourceNetworkError {
+            throw error
+        } catch let error as URLError where error.code == .timedOut {
+            throw BookSourceNetworkError.timeout
+        } catch {
+            throw BookSourceNetworkError.transport(error.localizedDescription)
+        }
+    }
+
+    /// 同步请求（供 JS 的 `java.ajax` 使用，必须在后台线程调用）。
+    func fetchSync(urlString: String,
+                   headers: [String: String] = [:],
+                   charset: String? = nil) throws -> String {
+        var result: Result<String, Error>?
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached {
+            do {
+                let response = try await BookSourceNetwork.shared.fetch(urlString: urlString,
+                                                                        headers: headers,
+                                                                        charset: charset)
+                result = .success(response.text)
+            } catch {
+                result = .failure(error)
+            }
+            semaphore.signal()
+        }
+        semaphore.wait()
+        switch result {
+        case .success(let text): return text
+        case .failure(let error): throw error
+        case .none: throw BookSourceNetworkError.transport("请求未完成")
+        }
+    }
+
+    // MARK: - URL / 编码
+
+    /// 兼容带反斜杠的复制文本（`https\://host\/path`），但只在确实不是合法 URL 时处理。
+    static func makeURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let url = URL(string: trimmed), url.scheme != nil { return url }
+        let unescaped = unescapeMarkdown(trimmed)
+        if unescaped != trimmed, let url = URL(string: unescaped), url.scheme != nil { return url }
+        // 没有 scheme 时按相对地址补全，交由调用方拼接。
+        return nil
+    }
+
+    /// 仅去掉 Markdown 转义形式（`\:` `\/` `\.` `\?` `\=`），不动其它反斜杠，避免破坏参数内容。
+    static func unescapeMarkdown(_ text: String) -> String {
+        var result = ""
+        var iterator = text.makeIterator()
+        while let ch = iterator.next() {
+            if ch == "\\" {
+                if let next = iterator.next() {
+                    if ":/ .?=&".contains(next) {
+                        result.append(next)
+                    } else {
+                        result.append(ch)
+                        result.append(next)
+                    }
+                } else {
+                    result.append(ch)
+                }
+            } else {
+                result.append(ch)
+            }
+        }
+        return result
+    }
+
+    static func resolve(_ path: String, base: URL) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") { return trimmed }
+        if trimmed.hasPrefix("//") { return (base.scheme ?? "https") + ":" + trimmed }
+        return URL(string: trimmed, relativeTo: base)?.absoluteString ?? trimmed
+    }
+
+    static func decode(_ data: Data, charset: String?, response: URLResponse?) -> String {
+        if let charset, let text = decode(data, encodingName: charset) { return text }
+        if let response = response as? HTTPURLResponse,
+           let name = response.textEncodingName,
+           let text = decode(data, encodingName: name) {
+            return text
+        }
+        // 优先 UTF-8，失败后按常见中文编码回退。
+        if let text = String(data: data, encoding: .utf8) { return text }
+        if let text = decode(data, encodingName: "gb18030") { return text }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func decode(_ data: Data, encodingName: String) -> String? {
+        let name = encodingName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cfEncoding: CFStringEncoding
+        switch name {
+        case "gb2312", "gbk", "gb18030", "gb_2312-80":
+            cfEncoding = CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        case "big5", "big-5":
+            cfEncoding = CFStringEncoding(CFStringEncodings.big5.rawValue)
+        case "utf-8", "utf8":
+            return String(data: data, encoding: .utf8)
+        case "unicode", "utf-16", "utf16":
+            return String(data: data, encoding: .utf16)
+        case "iso-8859-1", "latin1":
+            return String(data: data, encoding: .isoLatin1)
+        default:
+            return String(data: data, encoding: .utf8)
+        }
+        let encoding = CFStringConvertEncodingToNSStringEncoding(cfEncoding)
+        return String(data: data, encoding: String.Encoding(rawValue: encoding))
+    }
+}

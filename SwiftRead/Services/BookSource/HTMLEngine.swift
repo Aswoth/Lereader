@@ -1,0 +1,512 @@
+import Foundation
+
+/// 轻量 HTML DOM。
+///
+/// 书源规则只需要「按 class / id / 标签取节点，再读文本或属性」这一类能力，
+/// 为此引入完整的 HTML 解析库会显著增加体积；这里实现一个容错的分词 + 建树器，
+/// 足以覆盖阅读 3.0 默认规则的用法（class.x@tag.a@href、@textNodes、@all 等）。
+final class HTMLNode {
+    let tag: String
+    var attributes: [String: String]
+    var children: [HTMLNode] = []
+    weak var parent: HTMLNode?
+    /// 文本节点内容（tag == "#text"）
+    var text: String = ""
+
+    init(tag: String, attributes: [String: String] = [:]) {
+        self.tag = tag
+        self.attributes = attributes
+    }
+
+    var isText: Bool { tag == "#text" }
+
+    var classList: [String] {
+        (attributes["class"] ?? "").split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).map(String.init)
+    }
+
+    func hasClass(_ name: String) -> Bool {
+        classList.contains(name)
+    }
+
+    func attribute(_ name: String) -> String? {
+        if let value = attributes[name] { return value }
+        return attributes.first { $0.key.lowercased() == name.lowercased() }?.value
+    }
+
+    /// 所有后代文本（含自身文本），空白折叠后的结果。
+    var textContent: String {
+        var buffer = ""
+        collectText(into: &buffer)
+        return HTMLNode.normalize(buffer)
+    }
+
+    /// 仅直接文本（不含子元素文本）。
+    var ownText: String {
+        let raw = children.filter(\.isText).map(\.text).joined()
+        return HTMLNode.normalize(raw)
+    }
+
+    private func collectText(into buffer: inout String) {
+        if isText { buffer += text; return }
+        for child in children { child.collectText(into: &buffer) }
+    }
+
+    static func normalize(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "\r", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 后代元素（深度优先）。
+    func descendants() -> [HTMLNode] {
+        var result: [HTMLNode] = []
+        for child in children {
+            if child.isText { continue }
+            result.append(child)
+            result.append(contentsOf: child.descendants())
+        }
+        return result
+    }
+
+    var innerHTML: String {
+        children.map { $0.outerHTML }.joined()
+    }
+
+    var outerHTML: String {
+        if isText { return text }
+        let attrs = attributes.map { " \($0.key)=\"\($0.value)\"" }.joined()
+        let open = "<\(tag)\(attrs)>"
+        let close = HTMLDocument.voidTags.contains(tag) ? "" : "</\(tag)>"
+        return open + innerHTML + close
+    }
+}
+
+final class HTMLDocument {
+    let root: HTMLNode
+
+    static let voidTags: Set<String> = [
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr"
+    ]
+
+    private static let rawTextTags: Set<String> = ["script", "style"]
+
+    init(html: String) {
+        root = HTMLNode(tag: "#document")
+        build(html)
+    }
+
+    static func parse(_ html: String) -> HTMLDocument {
+        HTMLDocument(html: html)
+    }
+
+    // MARK: - 建树
+
+    private func build(_ html: String) {
+        var stack: [HTMLNode] = [root]
+        let scalars = Array(html)
+        var index = 0
+        var textBuffer = ""
+
+        func flushText() {
+            guard !textBuffer.isEmpty else { return }
+            let node = HTMLNode(tag: "#text")
+            node.text = HTMLDocument.decodeEntities(textBuffer)
+            stack.last?.children.append(node)
+            node.parent = stack.last
+            textBuffer.removeAll(keepingCapacity: true)
+        }
+
+        while index < scalars.count {
+            let ch = scalars[index]
+            if ch != "<" {
+                textBuffer.append(ch)
+                index += 1
+                continue
+            }
+            // 注释 / DOCTYPE / CDATA
+            if index + 3 < scalars.count, scalars[index + 1] == "!", scalars[index + 2] == "-", scalars[index + 3] == "-" {
+                flushText()
+                var cursor = index + 4
+                while cursor + 2 < scalars.count,
+                      !(scalars[cursor] == "-" && scalars[cursor + 1] == "-" && scalars[cursor + 2] == ">") {
+                    cursor += 1
+                }
+                index = min(cursor + 3, scalars.count)
+                continue
+            }
+            if index + 1 < scalars.count, scalars[index + 1] == "!" {
+                flushText()
+                while index < scalars.count, scalars[index] != ">" { index += 1 }
+                index = min(index + 1, scalars.count)
+                continue
+            }
+            // 结束标签
+            if index + 1 < scalars.count, scalars[index + 1] == "/" {
+                flushText()
+                var cursor = index + 2
+                var name = ""
+                while cursor < scalars.count, scalars[cursor] != ">" {
+                    name.append(scalars[cursor]); cursor += 1
+                }
+                let tag = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if let match = stack.lastIndex(where: { $0.tag == tag }), match > 0 {
+                    stack.removeSubrange(match...)
+                }
+                index = min(cursor + 1, scalars.count)
+                continue
+            }
+            // 开始标签
+            guard let tagEnd = findTagEnd(scalars, from: index) else {
+                textBuffer.append(ch)
+                index += 1
+                continue
+            }
+            flushText()
+            let raw = String(scalars[(index + 1)..<tagEnd])
+            let (tag, attrs, selfClosing) = parseTag(raw)
+            let node = HTMLNode(tag: tag, attributes: attrs)
+            stack.last?.children.append(node)
+            node.parent = stack.last
+            index = tagEnd + 1
+            if !selfClosing && !Self.voidTags.contains(tag) {
+                if Self.rawTextTags.contains(tag) {
+                    // script/style 原样吞到闭合标签，避免其中的 "<" 打乱结构。
+                    var cursor = index
+                    var closing = ""
+                    while cursor < scalars.count {
+                        if scalars[cursor] == "<", cursor + 1 < scalars.count, scalars[cursor + 1] == "/" {
+                            var probe = cursor + 2
+                            while probe < scalars.count, scalars[probe] != ">" { closing.append(scalars[probe]); probe += 1 }
+                            if closing.lowercased() == tag {
+                                let content = String(scalars[index..<cursor])
+                                if !content.isEmpty {
+                                    let textNode = HTMLNode(tag: "#text")
+                                    textNode.text = content
+                                    node.children.append(textNode)
+                                    textNode.parent = node
+                                }
+                                index = min(probe + 1, scalars.count)
+                                break
+                            }
+                            closing.removeAll()
+                        }
+                        cursor += 1
+                    }
+                    if cursor >= scalars.count { index = scalars.count }
+                } else {
+                    stack.append(node)
+                }
+            }
+        }
+        flushText()
+    }
+
+    private func findTagEnd(_ scalars: [Character], from start: Int) -> Int? {
+        var cursor = start + 1
+        var quote: Character?
+        while cursor < scalars.count {
+            let ch = scalars[cursor]
+            if let q = quote {
+                if ch == q { quote = nil }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+            } else if ch == ">" {
+                return cursor
+            }
+            cursor += 1
+        }
+        return nil
+    }
+
+    private func parseTag(_ raw: String) -> (String, [String: String], Bool) {
+        var content = raw
+        var selfClosing = false
+        if content.hasSuffix("/") {
+            selfClosing = true
+            content.removeLast()
+        }
+        var scanner = Array(content)
+        var i = 0
+        var name = ""
+        while i < scanner.count, !scanner[i].isWhitespace {
+            name.append(scanner[i]); i += 1
+        }
+        var attrs: [String: String] = [:]
+        while i < scanner.count {
+            while i < scanner.count, scanner[i].isWhitespace { i += 1 }
+            guard i < scanner.count else { break }
+            var key = ""
+            while i < scanner.count, !scanner[i].isWhitespace, scanner[i] != "=" {
+                key.append(scanner[i]); i += 1
+            }
+            while i < scanner.count, scanner[i].isWhitespace { i += 1 }
+            var value = ""
+            if i < scanner.count, scanner[i] == "=" {
+                i += 1
+                while i < scanner.count, scanner[i].isWhitespace { i += 1 }
+                if i < scanner.count, scanner[i] == "\"" || scanner[i] == "'" {
+                    let quote = scanner[i]; i += 1
+                    while i < scanner.count, scanner[i] != quote {
+                        value.append(scanner[i]); i += 1
+                    }
+                    if i < scanner.count { i += 1 }
+                } else {
+                    while i < scanner.count, !scanner[i].isWhitespace {
+                        value.append(scanner[i]); i += 1
+                    }
+                }
+            }
+            if !key.isEmpty {
+                attrs[key.lowercased()] = HTMLDocument.decodeEntities(value)
+            }
+        }
+        return (name.lowercased(), attrs, selfClosing)
+    }
+
+    static func decodeEntities(_ text: String) -> String {
+        guard text.contains("&") else { return text }
+        var result = text
+        let map = ["&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">",
+                   "&quot;": "\"", "&#39;": "'", "&apos;": "'", "&ldquo;": "“",
+                   "&rdquo;": "”", "&hellip;": "…", "&mdash;": "—", "&middot;": "·"]
+        for (key, value) in map { result = result.replacingOccurrences(of: key, with: value) }
+        // 数字实体
+        if result.contains("&#") {
+            let regex = try? NSRegularExpression(pattern: "&#(x?)([0-9A-Fa-f]+);")
+            let ns = result as NSString
+            var replacements: [(NSRange, String)] = []
+            regex?.enumerateMatches(in: result, range: NSRange(location: 0, length: ns.length)) { match, _, _ in
+                guard let match else { return }
+                let hex = ns.substring(with: match.range(at: 1)).isEmpty == false
+                let digits = ns.substring(with: match.range(at: 2))
+                if let code = UInt32(digits, radix: hex ? 16 : 10), let scalar = Unicode.Scalar(code) {
+                    replacements.append((match.range, String(Character(scalar))))
+                }
+            }
+            for (range, value) in replacements.reversed() {
+                result = (result as NSString).replacingCharacters(in: range, with: value)
+            }
+        }
+        return result
+    }
+
+    // MARK: - 选择器
+
+    /// 选择节点。返回结果集（可能为空）。
+    func select(_ selector: String) -> [HTMLNode] {
+        var current: [HTMLNode] = [root]
+        // 阅读 3.0 的 @css: 前缀表示「按 CSS 选择器解析」，去掉 @ 后按普通步骤处理。
+        var normalized = selector
+        while normalized.hasPrefix("@css:") {
+            normalized = "css:" + normalized.dropFirst(5)
+        }
+        let steps = normalized.split(separator: "@", omittingEmptySubsequences: false).map(String.init)
+        for (index, rawStep) in steps.enumerated() {
+            let step = rawStep.trimmingCharacters(in: .whitespacesAndNewlines)
+            if step.isEmpty { continue }
+            if index == 0 {
+                current = Self.descendantsMatching(step, in: current)
+            } else if let extractor = Self.extractor(for: step) {
+                return extractor(current)
+            } else {
+                current = Self.descendantsMatching(step, in: current)
+            }
+        }
+        return current
+    }
+
+    static func descendantsMatching(_ step: String, in nodes: [HTMLNode]) -> [HTMLNode] {
+        if step.hasPrefix("css:") {
+            return CSSSelector.select(String(step.dropFirst(4)), in: nodes)
+        }
+        // 默认规则同样允许 CSS 后代选择器（`.bookname a`、`.u-list li`）与伪类，
+        // 这类写法在阅读 3.0 书源里非常普遍。
+        if step.contains(" ") || step.contains(":eq(") || step.contains(":contains(") {
+            return CSSSelector.select(step, in: nodes)
+        }
+        var selector = step
+        var index: Int?
+        // 形如 tag.div.0 / div.1：末尾数字作为序号
+        let parts = selector.split(separator: ".").map(String.init)
+        if parts.count >= 2, let last = parts.last, let number = Int(last) {
+            index = number
+            selector = parts.dropLast().joined(separator: ".")
+        }
+        var matched: [HTMLNode] = []
+        for node in nodes {
+            let pool = node === nodes.first && node.tag == "#document" ? node.descendants() : node.descendants()
+            matched.append(contentsOf: pool.filter { matches($0, step: selector) })
+        }
+        // 保持文档顺序并去重
+        var seen = Set<ObjectIdentifier>()
+        var unique: [HTMLNode] = []
+        for node in matched where !seen.contains(ObjectIdentifier(node)) {
+            seen.insert(ObjectIdentifier(node)); unique.append(node)
+        }
+        if let index {
+            if index >= 0 {
+                return index < unique.count ? [unique[index]] : []
+            }
+            let offset = unique.count + index
+            return offset >= 0 && offset < unique.count ? [unique[offset]] : []
+        }
+        return unique
+    }
+
+    static func matches(_ node: HTMLNode, step: String) -> Bool {
+        if step.isEmpty || step == "*" { return true }
+        if step.hasPrefix(".") { return node.hasClass(String(step.dropFirst())) }
+        if step.hasPrefix("#") { return node.attribute("id") == String(step.dropFirst()) }
+        let parts = step.split(separator: ".", maxSplits: 1).map(String.init)
+        if parts.count == 2 {
+            switch parts[0] {
+            case "class": return node.hasClass(parts[1])
+            case "id": return node.attribute("id") == parts[1]
+            case "tag": return node.tag == parts[1].lowercased()
+            default: return node.tag == parts[0].lowercased() && node.hasClass(parts[1])
+            }
+        }
+        return node.tag == step.lowercased()
+    }
+
+    /// 终止步骤：返回文本或属性。
+    static func extractor(for step: String) -> (([HTMLNode]) -> [HTMLNode])? {
+        switch step.lowercased() {
+        case "text", "textnodes", "owntext", "all", "html", "outerhtml", "content",
+             "href", "src", "value", "title", "alt":
+            break
+        default:
+            return nil
+        }
+        return { nodes in
+            // 文本类结果用一个合成 text 节点承载，避免调用方再区分类型。
+            switch step.lowercased() {
+            case "href":
+                return nodes.compactMap { node in
+                    guard let value = node.attribute("href") else { return nil }
+                    return HTMLNode.textNode(HTMLDocument.resolveURL(value, base: node))
+                }
+            case "src":
+                return nodes.compactMap { node in
+                    guard let value = node.attribute("src") else { return nil }
+                    return HTMLNode.textNode(HTMLDocument.resolveURL(value, base: node))
+                }
+            case "html":
+                return nodes.map { HTMLNode.textNode($0.innerHTML) }
+            case "outerhtml":
+                return nodes.map { HTMLNode.textNode($0.outerHTML) }
+            case "owntext":
+                return nodes.map { HTMLNode.textNode($0.ownText) }
+            case "all", "text", "textnodes", "content":
+                return nodes.map { HTMLNode.textNode($0.textContent) }
+            default:
+                return nodes.compactMap { node in
+                    guard let value = node.attribute(step) else { return nil }
+                    return HTMLNode.textNode(value)
+                }
+            }
+        }
+    }
+
+    /// 相对地址补全（书源里大量使用相对路径）。
+    static func resolveURL(_ value: String, base: HTMLNode) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") { return trimmed }
+        if trimmed.hasPrefix("//") { return "https:" + trimmed }
+        // 从节点向上找 <base> 或使用页面地址（由调用方后处理）。
+        return trimmed
+    }
+}
+
+extension HTMLNode {
+    static func textNode(_ text: String) -> HTMLNode {
+        let node = HTMLNode(tag: "#text")
+        node.text = text
+        return node
+    }
+}
+
+/// 极简 CSS 选择器：支持后代组合（空格）、tag / .class / #id、`:eq(n)`、`:contains(text)`。
+/// 阅读 3.0 书源里 `@css:.itemtxt h3 a` 这类写法非常常见。
+enum CSSSelector {
+    struct Token {
+        var base: String
+        var eq: Int?
+        var contains: String?
+    }
+
+    static func select(_ expression: String, in nodes: [HTMLNode]) -> [HTMLNode] {
+        let tokens = tokenize(expression).map(parse)
+        var pool: [HTMLNode] = nodes.flatMap { $0.descendants() }
+        var result: [HTMLNode] = []
+        for (index, token) in tokens.enumerated() {
+            var matched = pool.filter { matches($0, token: token) }
+            if let eq = token.eq {
+                if eq >= 0, eq < matched.count {
+                    matched = [matched[eq]]
+                } else if eq < 0, matched.count + eq >= 0 {
+                    matched = [matched[matched.count + eq]]
+                } else {
+                    matched = []
+                }
+            }
+            if index == tokens.count - 1 {
+                result = matched
+            } else {
+                pool = matched.flatMap { $0.descendants() }
+            }
+        }
+        return result
+    }
+
+    private static func tokenize(_ expression: String) -> [String] {
+        var tokens: [String] = []
+        var buffer = ""
+        var depth = 0
+        for ch in expression {
+            if ch == "(" { depth += 1 }
+            if ch == ")" { depth -= 1 }
+            if ch == " " && depth == 0 {
+                if !buffer.isEmpty { tokens.append(buffer); buffer = "" }
+            } else {
+                buffer.append(ch)
+            }
+        }
+        if !buffer.isEmpty { tokens.append(buffer) }
+        return tokens
+    }
+
+    private static func parse(_ token: String) -> Token {
+        var body = token
+        var eq: Int?
+        var contains: String?
+
+        if let eqRange = body.range(of: ":eq("),
+           let close = body[eqRange.upperBound...].firstIndex(of: ")") {
+            eq = Int(body[body.index(eqRange.upperBound, offsetBy: 0)..<close])
+            body.removeSubrange(eqRange.lowerBound..<body.index(after: close))
+        }
+        if let containRange = body.range(of: ":contains("),
+           let close = body[containRange.upperBound...].firstIndex(of: ")") {
+            contains = String(body[containRange.upperBound..<close])
+            body.removeSubrange(containRange.lowerBound..<body.index(after: close))
+        }
+        return Token(base: body, eq: eq, contains: contains)
+    }
+
+    private static func matches(_ node: HTMLNode, token: Token) -> Bool {
+        if let contains = token.contains, !node.textContent.contains(contains) { return false }
+        let body = token.base
+        if body.isEmpty || body == "*" { return true }
+        if body.hasPrefix(".") { return node.hasClass(String(body.dropFirst())) }
+        if body.hasPrefix("#") { return node.attribute("id") == String(body.dropFirst()) }
+        if let dot = body.firstIndex(of: ".") {
+            let tag = String(body[..<dot])
+            let cls = String(body[body.index(after: dot)...])
+            return (tag.isEmpty || tag == "*" || node.tag == tag.lowercased()) && node.hasClass(cls)
+        }
+        return node.tag == body.lowercased()
+    }
+}
