@@ -26,7 +26,8 @@ final class LegadoJavaScriptEngine {
     static let shared = LegadoJavaScriptEngine()
 
     private let queue = DispatchQueue(label: "com.swiftread.legado.js", qos: .userInitiated, attributes: .concurrent)
-    private let timeout: TimeInterval = 8
+    /// 单次 JS 执行上限：跟随「超时时间」设置，避免上千章目录在慢网下被判成空。
+    private var timeout: TimeInterval { TimeInterval(BookSourceRuntime.shared.jsTimeout) }
 
     /// JS 的 `JSON.stringify` 会把 `/` 转义成 `\/`，直接拿去构造 URL 会失败，
     /// 这里只对 JSON 文本做还原，普通文本原样返回。
@@ -279,10 +280,25 @@ final class LegadoJavaScriptEngine {
         let java = JSValue(newObjectIn: js)
         let baseHeaders = source.map { BookSourceService.shared.parseHeaders($0.header) } ?? [:]
         let referer = source?.sourceURL
-        let ajax: @convention(block) (String) -> String = { url in
-            (try? BookSourceNetwork.shared.fetchSync(urlString: url,
-                                                     headers: baseHeaders,
-                                                     charset: source?.string("charset"))) ?? ""
+        // 阅读 3.0 的 `java.ajax` 只有一个字符串参数，但地址后面可以跟一段 JSON 选项：
+        // `java.ajax(url + "," + JSON.stringify({method:"POST", body:"...", headers:{...}}))`。
+        // 书旗这类纯 APP 接口书源的所有请求都走这个写法，把整串当 URL 会直接失败。
+        let ajax: @convention(block) (String) -> String = { raw in
+            let spec = LegadoRequestSpec.parse(raw)
+            var headers = baseHeaders
+            spec.headers.forEach { headers[$0.key] = $0.value }
+            let charset = spec.charset ?? source?.string("charset")
+            do {
+                let response = try BookSourceNetwork.shared.fetchSyncResponse(urlString: spec.url,
+                                                                             method: spec.method,
+                                                                             body: spec.body,
+                                                                             headers: headers,
+                                                                             charset: charset,
+                                                                             referer: referer)
+                return response.text
+            } catch {
+                return ""
+            }
         }
         // HTTP 响应对象：阅读 3.0 的 `java.get/post` 返回结构，调用方会 `.body()`。
         let httpRequest: @convention(block) (String, String, String, String) -> String = { method, url, body, headersJSON in
@@ -332,6 +348,10 @@ final class LegadoJavaScriptEngine {
             let removeVar: @convention(block) (String) -> Void = { key in
                 store.removeVariable(key, for: scope)
             }
+            // 阅读 3.0 的 `source.get(key)` / `source.put(key, value)` 是 jsLib 里的常用写法，
+            // 不少书源用它保存站点地址、token 等，缺了会静默回退到默认值。
+            sourceObject?.setObject(getVar, forKeyedSubscript: "get" as NSString)
+            sourceObject?.setObject(putVar, forKeyedSubscript: "put" as NSString)
             java?.setObject(getVar, forKeyedSubscript: "__get" as NSString)
             java?.setObject(putVar, forKeyedSubscript: "__put" as NSString)
             java?.setObject(removeVar, forKeyedSubscript: "__remove" as NSString)

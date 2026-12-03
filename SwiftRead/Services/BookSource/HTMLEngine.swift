@@ -329,9 +329,19 @@ final class HTMLDocument {
         return merged.filter { seen.insert(ObjectIdentifier($0)).inserted }
     }
 
-    static func descendantsMatching(_ step: String, in nodes: [HTMLNode]) -> [HTMLNode] {
+    /// - Parameter includeSelf: 逐项规则（目录项 / 列表项）求值时，首个步骤允许命中节点自身。
+    ///   目录规则常见写法是 `chapterList: ".list li a"` 配 `chapterName: "a@text"`，
+    ///   此时节点本身已经是 `<a>`，只在后代里找 `a` 会得到空串。
+    static func descendantsMatching(_ step: String,
+                                    in nodes: [HTMLNode],
+                                    includeSelf: Bool = false) -> [HTMLNode] {
         if step.hasPrefix("css:") {
-            return CSSSelector.select(String(step.dropFirst(4)), in: nodes)
+            var matched = CSSSelector.select(String(step.dropFirst(4)), in: nodes)
+            if includeSelf {
+                let leading = nodes.filter { CSSSelector.matches($0, expression: String(step.dropFirst(4))) }
+                matched = leading + matched
+            }
+            return matched
         }
         // 默认规则同样允许 CSS 后代选择器（`.bookname a`、`.u-list li`）、
         // 属性选择器（`li[class~=volume_chapter]`）与伪类，这类写法在阅读 3.0 书源里非常普遍。
@@ -346,12 +356,15 @@ final class HTMLDocument {
         }
         var selector = step
         var index: Int?
-        var excluded: Int?
-        // `tag.tr!0`：阅读 3.0 用 `!n` 表示排除第 n 个（表头行最常见）。
+        var excluded: [Int] = []
+        // `tag.tr!0` / `tag.dd!0:1:2:3`：阅读 3.0 用 `!n` 表示排除第 n 个，
+        // 目录规则里常见「排除开头若干条非章节项」，必须支持多值，否则整条规则失配。
         if let bang = selector.lastIndex(of: "!"), bang > selector.startIndex {
             let suffix = String(selector[selector.index(after: bang)...])
-            if let number = Int(suffix) {
-                excluded = number
+            let parts = suffix.components(separatedBy: ":").map { $0.trimmingCharacters(in: .whitespaces) }
+            let numbers = parts.compactMap { Int($0) }
+            if !numbers.isEmpty, numbers.count == parts.count {
+                excluded = numbers
                 selector = String(selector[..<bang])
             }
         }
@@ -366,6 +379,7 @@ final class HTMLDocument {
         for node in nodes {
             let pool = node === nodes.first && node.tag == "#document" ? node.descendants() : node.descendants()
             matched.append(contentsOf: pool.filter { matches($0, step: selector) })
+            if includeSelf, matches(node, step: selector) { matched.append(node) }
         }
         // 保持文档顺序并去重
         var seen = Set<ObjectIdentifier>()
@@ -373,10 +387,11 @@ final class HTMLDocument {
         for node in matched where !seen.contains(ObjectIdentifier(node)) {
             seen.insert(ObjectIdentifier(node)); unique.append(node)
         }
-        if let excluded {
-            let offset = excluded >= 0 ? excluded : unique.count + excluded
-            if offset >= 0 && offset < unique.count {
-                unique.remove(at: offset)
+        if !excluded.isEmpty {
+            // 多个排除项按序号从大到小删除，避免前面的删除让后面的序号错位。
+            for value in excluded.sorted(by: >) {
+                let offset = value >= 0 ? value : unique.count + value
+                if offset >= 0 && offset < unique.count { unique.remove(at: offset) }
             }
         }
         if let index {
@@ -542,8 +557,11 @@ enum CSSSelector {
             if let equals = inner.firstIndex(of: "=") {
                 var name = String(inner[..<equals]).trimmingCharacters(in: .whitespaces)
                 var op = "="
-                if name.hasSuffix("*") || name.hasSuffix("^") || name.hasSuffix("$") {
-                    op = String(name.removeLast()) + "="
+                // `[class~=chapter_list]` 在目录规则里非常常见（按空格分词匹配），
+                // 早期只识别 * ^ $，导致这类选择器整体失配。
+                if let last = name.last, "*^$~".contains(last) {
+                    op = String(last) + "="
+                    name.removeLast()
                 }
                 let value = String(inner[inner.index(after: equals)...])
                     .trimmingCharacters(in: .whitespaces)
@@ -568,8 +586,14 @@ enum CSSSelector {
         return Token(base: body, eq: eq, contains: contains, attributes: attributes)
     }
 
-    private static func matches(_ node: HTMLNode, token: Token) -> Bool {
-        if let contains = token.contains, !node.textContent.contains(contains) { return false }
+    /// 判断单个节点是否满足一条选择器表达式（逐项规则需要包含节点自身时使用）。
+    static func matches(_ node: HTMLNode, expression: String) -> Bool {
+        let tokens = tokenize(expression)
+        guard let last = tokens.last else { return false }
+        return matches(node, token: parse(last))
+    }
+
+    private static func matches(_ node: HTMLNode, token: Token) -> Bool {        if let contains = token.contains, !node.textContent.contains(contains) { return false }
         for (name, op, value) in token.attributes {
             let actual = node.attribute(name) ?? ""
             switch op {

@@ -45,6 +45,10 @@ final class BookSourceRuntime {
         set { defaults.set(clamp(newValue, 0, 8, fallback: 2), forKey: Key.preload) }
     }
 
+    /// JS 规则执行上限。脚本里可能同步发请求再解析上千章目录（如爱下电子 4000+ 章），
+    /// 固定 8 秒会在网络抖动时直接判空，这里跟随网络超时并留出解析余量。
+    var jsTimeout: Int { max(requestTimeout, 8) }
+
     private func clamp(_ value: Int, _ lower: Int, _ upper: Int, fallback: Int) -> Int {
         guard value != 0 || lower == 0 else { return fallback }
         return min(upper, max(lower, value))

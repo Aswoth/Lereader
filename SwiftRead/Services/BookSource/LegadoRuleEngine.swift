@@ -26,18 +26,20 @@ enum LegadoRuleEngine {
     static func value(_ rule: String,
                       in document: HTMLDocument,
                       context: LegadoRuleContext,
-                      text: String? = nil) -> String {
-        values(rule, in: document, context: context, text: text).first ?? ""
+                      text: String? = nil,
+                      item: Any? = nil) -> String {
+        values(rule, in: document, context: context, text: text, item: item).first ?? ""
     }
 
     static func values(_ rule: String,
                        in document: HTMLDocument,
                        context: LegadoRuleContext,
-                       text: String? = nil) -> [String] {
+                       text: String? = nil,
+                       item: Any? = nil) -> [String] {
         var trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         // 阅读 3.0 的 `{{...}}` 模板：先展开再按普通规则处理。
-        if let expanded = expandTemplates(trimmed, item: nil, document: document, context: context) {
+        if let expanded = expandTemplates(trimmed, item: item, document: document, context: context) {
             trimmed = expanded
         }
         // XPath 走独立引擎，不能丢给 CSS 解析器。
@@ -56,12 +58,18 @@ enum LegadoRuleEngine {
                                                               text: text,
                                                               context: context)
         }
+        // 规则本身是 HTML 片段（`<p>{{$.data.Content}}</p>`）：模板展开后直接按 HTML 取文本，
+        // 不能再送进选择器解析——`<p>...` 不是合法选择器，结果必然是空。
+        if trimmed.hasPrefix("<") {
+            let plain = HTMLDocument.parse(trimmed).root.plainTextValue
+            return plain.isEmpty ? [] : [plain]
+        }
         // 规则链末尾的 `@js:`（例如 `img@src@js:getCover(result)`）：
         // 先取前面的结果，再把它作为 result 交给 JS。
         if let jsRange = trimmed.range(of: "@js:") {
             let prefix = String(trimmed[..<jsRange.lowerBound])
             let js = String(trimmed[jsRange.upperBound...])
-            let base = prefix.isEmpty ? [] : values(prefix, in: document, context: context, text: text)
+            let base = prefix.isEmpty ? [] : values(prefix, in: document, context: context, text: text, item: item)
             return LegadoJavaScriptEngine.shared.evaluateRule(js,
                                                               document: nil,
                                                               text: base.joined(separator: "\n"),
@@ -70,7 +78,7 @@ enum LegadoRuleEngine {
         // 多规则：|| 依次兜底
         if trimmed.contains("||") {
             for part in trimmed.components(separatedBy: "||") {
-                let result = values(part, in: document, context: context, text: text)
+                let result = values(part, in: document, context: context, text: text, item: item)
                     .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 if !result.isEmpty { return result }
             }
@@ -79,7 +87,7 @@ enum LegadoRuleEngine {
         if trimmed.contains("&&") {
             var merged: [String] = []
             for part in trimmed.components(separatedBy: "&&") {
-                merged.append(contentsOf: values(part, in: document, context: context, text: text))
+                merged.append(contentsOf: values(part, in: document, context: context, text: text, item: item))
             }
             return merged.filter { !$0.isEmpty }
         }
@@ -164,22 +172,26 @@ enum LegadoRuleEngine {
         if !firstStepIsExtractor {
             var current = nodes
             var output: [String] = []
-            for (index, step) in steps.enumerated() {
+            var isFirstNodeStep = true
+            for step in steps {
                 let s = step.trimmingCharacters(in: .whitespacesAndNewlines)
                 if s.isEmpty { continue }
-                if index > 0, let extractor = HTMLDocument.extractor(for: s) {
+                if !isFirstNodeStep, let extractor = HTMLDocument.extractor(for: s) {
                     output = extractor(current).map { $0.textContent }
                     break
                 }
                 // 末步是属性名（`img@data-src`、`[property=og:image]@content`）时直接取属性，
                 // 不能当成标签名去找。
-                if index > 0,
+                if !isFirstNodeStep,
                    !current.isEmpty,
                    current.contains(where: { $0.attribute(s) != nil }) {
                     output = current.compactMap { $0.attribute(s) }
                     break
                 }
-                current = HTMLDocument.descendantsMatching(s, in: current)
+                // 首个步骤允许命中节点自身：`chapterList` 已选到 `<a>`、
+                // `chapterName` 又写 `a@text` 时，只在后代里找会得到空串。
+                current = HTMLDocument.descendantsMatching(s, in: current, includeSelf: isFirstNodeStep)
+                isFirstNodeStep = false
             }
             result = output.isEmpty ? current.map { $0.textContent } : output
         }
@@ -228,7 +240,21 @@ enum LegadoRuleEngine {
                                       context: LegadoRuleContext) -> String? {
         if expression.hasPrefix("$") {
             guard let item else { return "" }
-            return LegadoJSONPath.stringValues(expression, in: item).first ?? ""
+            // 模板里也可能带 `##正则##替换`，例如 `{{$.updated##T.*}}`。
+            let (path, regex, replacement) = splitRegex(expression)
+            // 命中的是数组（如正文 `$.data.Content[0].Content`）时按段落拼接，
+            // 只取第一个元素会把整章正文截成一段。
+            let values = LegadoJSONPath.values(path, in: item)
+                .flatMap { value -> [Any] in
+                    if let array = value as? [Any] { return array }
+                    return [value]
+                }
+                .compactMap { LegadoJSONPath.stringify($0) }
+            var value = values.joined(separator: "\n")
+            if let regex, !regex.isEmpty {
+                value = applyRegex(value, pattern: regex, replacement: replacement)
+            }
+            return value
         }
         if expression.hasPrefix("@@") {
             guard let document else { return "" }
@@ -279,7 +305,60 @@ enum LegadoRuleEngine {
         if expression.hasPrefix("java.") || expression.hasPrefix("(") {
             return LegadoJavaScriptEngine.shared.evaluate(expression, result: "", context: context).first ?? ""
         }
-        return nil
+        // `{{baseUrl.match(/bookId=(\d+)/)[1]}}`：逐章模板里非常常见。
+        // 这类表达式只依赖页面地址，用原生正则求值，避免上万章时每章都新建一次 JSContext。
+        if let value = baseURLExpression(expression, base: context.baseURL?.absoluteString ?? "") {
+            return value
+        }
+        // 其余表达式按 JS 求值：`{{book.name}}` 这类写法在目录/正文模板里也会出现。
+        return LegadoJavaScriptEngine.shared.evaluate(expression, result: "", context: context).first ?? ""
+    }
+
+    /// 求值只依赖 baseUrl 的模板表达式；不是这类表达式时返回 nil。
+    static func baseURLExpression(_ expression: String, base: String) -> String? {
+        let text = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text == "baseUrl" || text == "String(baseUrl)" { return base }
+        guard let call = text.range(of: "baseUrl.match(") else { return nil }
+        var rest = text[call.upperBound...]
+        if rest.hasPrefix("String(baseUrl).match(") { rest = rest.dropFirst("String(baseUrl).match(".count) }
+        guard rest.hasPrefix("/") else { return nil }
+        let body = rest.dropFirst()
+        // 找到未转义的结尾斜杠。
+        var pattern = ""
+        var escaped = false
+        var cursor = body.startIndex
+        var closed = false
+        while cursor < body.endIndex {
+            let ch = body[cursor]
+            if escaped {
+                pattern.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                pattern.append(ch)
+                escaped = true
+            } else if ch == "/" {
+                closed = true
+                break
+            } else {
+                pattern.append(ch)
+            }
+            cursor = body.index(after: cursor)
+        }
+        guard closed else { return nil }
+        let tail = body[body.index(after: cursor)...]
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: base, range: NSRange(location: 0, length: (base as NSString).length)) else {
+            return ""
+        }
+        // `)[1]` 取捕获组，否则取整段匹配。
+        var group = 0
+        if let bracket = tail.range(of: "["), let close = tail[bracket.upperBound...].firstIndex(of: "]") {
+            group = Int(tail[bracket.upperBound..<close]) ?? 0
+        }
+        guard group < match.numberOfRanges else { return "" }
+        let range = match.range(at: group)
+        guard range.location != NSNotFound else { return "" }
+        return (base as NSString).substring(with: range)
     }
 
     // MARK: - 解析辅助

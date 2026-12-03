@@ -25,7 +25,7 @@ struct LegadoRequestSpec: Hashable {
             if let object = Self.jsonObject("{" + jsonPart) {
                 var spec = LegadoRequestSpec(url: String(trimmed[..<range.lowerBound]))
                 if let method = object["method"] as? String { spec.method = method.uppercased() }
-                if let body = object["body"] as? String { spec.body = body }
+                if let body = Self.bodyString(object["body"]) { spec.body = body }
                 if let charset = object["charset"] as? String { spec.charset = charset }
                 if let headers = object["headers"] as? [String: Any] {
                     spec.headers = headers.reduce(into: [:]) { $0["\($1.key)"] = "\($1.value)" }
@@ -47,6 +47,15 @@ struct LegadoRequestSpec: Hashable {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
+    /// `body` 既可能是字符串，也可能是 JSON 对象/数组（阅读 3.0 允许直接写对象，
+    /// 松鹤阅读的章节接口就是这种写法）。对象形式必须序列化成 JSON 文本再发送。
+    static func bodyString(_ value: Any?) -> String? {
+        if let text = value as? String { return text }
+        guard let value, JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
     /// 从 `{url, method, body, headers, charset}` 对象构造请求（阅读 3.0 的 bookUrl 对象形式）。
     static func fromObject(_ object: [String: Any]) -> LegadoRequestSpec? {
         let urlKeys = ["url", "bookUrl", "href"]
@@ -57,7 +66,7 @@ struct LegadoRequestSpec: Hashable {
         guard !url.isEmpty else { return nil }
         var spec = LegadoRequestSpec(url: url)
         if let method = object["method"] as? String { spec.method = method.uppercased() }
-        if let body = object["body"] as? String { spec.body = body }
+        if let body = bodyString(object["body"]) { spec.body = body }
         if let charset = object["charset"] as? String { spec.charset = charset }
         if let headers = object["headers"] as? [String: Any] {
             spec.headers = headers.reduce(into: [:]) { $0["\($1.key)"] = "\($1.value)" }

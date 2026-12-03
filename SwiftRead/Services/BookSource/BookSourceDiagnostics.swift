@@ -319,14 +319,17 @@ final class BookSourceDiagnostics: ObservableObject {
                                 reason: Self.classify(detailOutcome.error)))
 
             let chapters = detail?.chapters ?? []
+            let tocIssue = detail?.tocIssue
             stages.append(Self.stage(key: .toc,
                                 ok: !chapters.isEmpty,
                                 detail: chapters.isEmpty
-                                    ? "目录 0 章"
+                                    ? "目录 0 章（\(tocIssue?.label ?? "原因未知")）"
                                     : "\(chapters.count) 章，首章：\(chapters.first?.name ?? "")",
                                 count: chapters.count,
                                 ms: detailOutcome.ms,
-                                reason: chapters.isEmpty ? Self.classify(detailOutcome.error) : nil))
+                                reason: chapters.isEmpty
+                                    ? (detail?.tocFailure.map(Self.classify) ?? Self.tocReason(tocIssue))
+                                    : nil))
 
             if let chapter = chapters.first {
                 let contentOutcome = await Self.timed {
@@ -489,6 +492,16 @@ final class BookSourceDiagnostics: ObservableObject {
                         detail: detail, count: count, milliseconds: ms,
                         reason: ok ? nil : (reason ?? "engine"),
                         quality: quality)
+    }
+
+    /// 目录 0 章按产生原因归因：请求失败看具体错误，规则解析/字段映射算引擎，真空目录算站点。
+    nonisolated static func tocReason(_ issue: TocIssue?) -> String {
+        switch issue {
+        case .requestFailed: return "network"
+        case .requestNotSent, .noRule, .emptyList, .fieldMapping, .parseFailed: return "engine"
+        case .empty: return "site"
+        case .none: return "engine"
+        }
     }
 
     /// 把错误归到「引擎 / 网络 / 站点 / 拦截 / 证书 / 超时」之一。
