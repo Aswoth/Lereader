@@ -76,12 +76,17 @@ final class BookSourceStore: ObservableObject {
     }
 
     func delete(id: UUID) {
+        let removed = sources.filter { $0.id == id }
         sources.removeAll { $0.id == id }
+        // 书源删掉后它的变量空间（token、动态域名等）不应继续留在磁盘上。
+        removed.forEach { BookSourceVariableStore.shared.clear(for: $0.sourceURL) }
         persist()
     }
 
     func delete(ids: Set<UUID>) {
+        let removed = sources.filter { ids.contains($0.id) }
         sources.removeAll { ids.contains($0.id) }
+        removed.forEach { BookSourceVariableStore.shared.clear(for: $0.sourceURL) }
         persist()
     }
 

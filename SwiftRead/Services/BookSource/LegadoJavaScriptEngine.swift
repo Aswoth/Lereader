@@ -84,7 +84,7 @@ final class LegadoJavaScriptEngine {
             let value = js.evaluateScript(trimmed)
             if let value, !value.isUndefined, !value.isNull {
                 if value.isArray {
-                    if let array = value.toArray() as? [Any] {
+                    if let array = value.toArray() {
                         output = array.map { "\($0)" }.filter { !$0.isEmpty }
                     }
                 } else {
@@ -195,8 +195,26 @@ final class LegadoJavaScriptEngine {
         var java = (typeof java === 'undefined') ? {} : java;
         java.util = java.util || Packages.java.util;
         java.lang = java.lang || Packages.java.lang;
-        var __vars = {};
-        java.__vars = __vars;
+        // 书源变量：由原生 BookSourceVariableStore 提供，跨 JSContext / App 重启保持。
+        java.get = function (a, b) {
+            if (b === undefined) { return java.__get ? java.__get(String(a)) : ''; }
+            return __resp(java.__http('GET', String(a), '', JSON.stringify(b || {})));
+        };
+        java.put = function (key, value) {
+            var v = (value === undefined || value === null) ? '' : String(value);
+            if (java.__put) { java.__put(String(key), v); }
+            return value;
+        };
+        java.remove = function (key) { if (java.__remove) { java.__remove(String(key)); } };
+        // source.getVariable / putVariable / setVariable / removeVariable（阅读 3.0 的常见写法）
+        if (typeof source !== 'undefined' && source) {
+            source.getVariable = function (key) {
+                return java.get(key === undefined ? '' : String(key));
+            };
+            source.putVariable = function (key, value) { java.put(key, value); return value; };
+            source.setVariable = function (key, value) { java.put(key, value); return value; };
+            source.removeVariable = function (key) { java.remove(key); };
+        }
         function __resp(raw) {
             var o = {};
             try { o = JSON.parse(raw) || {}; } catch (e) { o = {}; }
@@ -207,16 +225,10 @@ final class LegadoJavaScriptEngine {
                 toString: function () { return o.body || ''; }
             };
         }
-        // java.get(key) 取书源变量；java.get(url, headers) 发 HTTP GET（阅读 3.0 的两种用法）。
-        java.get = function (a, b) {
-            if (b === undefined) { return __vars[a] || ''; }
-            return __resp(java.__http('GET', String(a), '', JSON.stringify(b || {})));
-        };
         java.post = function (url, body, headers) {
             return __resp(java.__http('POST', String(url), String(body === undefined ? '' : body),
                                       JSON.stringify(headers || {})));
         };
-        java.put = function (key, value) { __vars[key] = value; return value; };
         java.log = function (m) { if (typeof console !== 'undefined' && console.log) console.log(m); };
         java.timeFormat = function (ts) {
             var d = new Date(Number(ts) || 0);
@@ -271,18 +283,32 @@ final class LegadoJavaScriptEngine {
                   let text = String(data: data, encoding: .utf8) else { return "{\"code\":-1,\"body\":\"\"}" }
             return text
         }
-        // 书源对象：`source.getKey()`、`source.getVariable()`、`source.name`
+        // 书源对象：`source.getKey()`、`source.name`；变量读写由 JS 包装调用 java.__get/__put。
         if let source {
             let sourceObject = JSValue(newObjectIn: js)
             let getKey: @convention(block) () -> String = { source.sourceURL }
-            let getVariable: @convention(block) () -> String = { "" }
             let getName: @convention(block) () -> String = { source.name }
             sourceObject?.setObject(source.sourceURL, forKeyedSubscript: "bookSourceUrl" as NSString)
             sourceObject?.setObject(source.name, forKeyedSubscript: "bookSourceName" as NSString)
             sourceObject?.setObject(getKey, forKeyedSubscript: "getKey" as NSString)
-            sourceObject?.setObject(getVariable, forKeyedSubscript: "getVariable" as NSString)
             sourceObject?.setObject(getName, forKeyedSubscript: "getName" as NSString)
             js.setObject(sourceObject, forKeyedSubscript: "source" as NSString)
+
+            // 变量作用域按 bookSourceUrl 隔离：不同书源即使同名键也互不影响。
+            let scope = source.sourceURL
+            let store = BookSourceVariableStore.shared
+            let getVar: @convention(block) (String) -> String = { key in
+                store.variable(key, for: scope) ?? ""
+            }
+            let putVar: @convention(block) (String, String) -> Void = { key, value in
+                store.setVariable(value, key: key, for: scope)
+            }
+            let removeVar: @convention(block) (String) -> Void = { key in
+                store.removeVariable(key, for: scope)
+            }
+            java?.setObject(getVar, forKeyedSubscript: "__get" as NSString)
+            java?.setObject(putVar, forKeyedSubscript: "__put" as NSString)
+            java?.setObject(removeVar, forKeyedSubscript: "__remove" as NSString)
         }
         java?.setObject(httpRequest, forKeyedSubscript: "__http" as NSString)
         let base64Decode: @convention(block) (String) -> String = { value in

@@ -264,9 +264,16 @@ enum LegadoRuleEngine {
             switch name {
             case "getKey()", "bookSourceUrl", "key": return context.source.sourceURL
             case "name", "getName()", "bookSourceName": return context.source.name
-            case "getVariable()", "getVariable": return ""
             case "getHeaderMap()": return context.source.header
-            default: return ""
+            default:
+                // `source.getVariable('token')`：直接读持久化变量，避免模板退化成空串。
+                if name.hasPrefix("getVariable("), name.hasSuffix(")") {
+                    var key = String(name.dropFirst("getVariable(".count).dropLast())
+                    key = key.trimmingCharacters(in: .whitespaces)
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+                    return BookSourceVariableStore.shared.variable(key, for: context.source.sourceURL) ?? ""
+                }
+                return ""
             }
         }
         if expression.hasPrefix("java.") || expression.hasPrefix("(") {
