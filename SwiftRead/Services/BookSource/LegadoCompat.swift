@@ -7,7 +7,7 @@ import Foundation
 /// 阅读 3.0 允许在 URL 后追加一段 JSON 选项，例如：
 /// `https://a.com/s?q={{key}},{"method":"POST","body":"keyword={{key}}","charset":"gbk"}`
 /// 这里把这层语法拆出来，避免字符串截取。
-struct LegadoRequestSpec {
+struct LegadoRequestSpec: Hashable {
     var url: String
     var method: String = "GET"
     var body: String?
@@ -45,6 +45,54 @@ struct LegadoRequestSpec {
         let normalized = text.replacingOccurrences(of: "'", with: "\"")
         guard let data = normalized.data(using: .utf8) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// 从 `{url, method, body, headers, charset}` 对象构造请求（阅读 3.0 的 bookUrl 对象形式）。
+    static func fromObject(_ object: [String: Any]) -> LegadoRequestSpec? {
+        let urlKeys = ["url", "bookUrl", "href"]
+        var url = ""
+        for key in urlKeys {
+            if let value = object[key] as? String, !value.isEmpty { url = value; break }
+        }
+        guard !url.isEmpty else { return nil }
+        var spec = LegadoRequestSpec(url: url)
+        if let method = object["method"] as? String { spec.method = method.uppercased() }
+        if let body = object["body"] as? String { spec.body = body }
+        if let charset = object["charset"] as? String { spec.charset = charset }
+        if let headers = object["headers"] as? [String: Any] {
+            spec.headers = headers.reduce(into: [:]) { $0["\($1.key)"] = "\($1.value)" }
+        }
+        return spec
+    }
+
+    /// 规则返回的是「对象形式地址」时解析成请求；不是对象则返回 nil。
+    static func objectSpec(from text: String) -> LegadoRequestSpec? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}") else { return nil }
+        guard let data = trimmed.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return fromObject(object)
+    }
+
+    /// 把 JSON 数组文本（`["a","b"]` 或 `[{url:...}]`）展开成多个请求。
+    static func specs(fromJSONArray text: String) -> [LegadoRequestSpec] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("["),
+              let data = trimmed.data(using: .utf8),
+              let array = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
+            return []
+        }
+        return array.compactMap { element in
+            if let string = element as? String {
+                return LegadoRequestSpec(url: string)
+            }
+            if let dict = element as? [String: Any] {
+                return fromObject(dict)
+            }
+            return nil
+        }
     }
 
     /// 替换 `{{key}}` / `{{page}}` 等变量。

@@ -28,6 +28,14 @@ final class LegadoJavaScriptEngine {
     private let queue = DispatchQueue(label: "com.swiftread.legado.js", qos: .userInitiated, attributes: .concurrent)
     private let timeout: TimeInterval = 8
 
+    /// JS 的 `JSON.stringify` 会把 `/` 转义成 `\/`，直接拿去构造 URL 会失败，
+    /// 这里只对 JSON 文本做还原，普通文本原样返回。
+    static func normalizeJSON(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{") || trimmed.hasPrefix("[") else { return text }
+        return text.replacingOccurrences(of: "\\/", with: "/")
+    }
+
     func evaluateRule(_ code: String,
                       document: HTMLDocument?,
                       text: String?,
@@ -85,11 +93,21 @@ final class LegadoJavaScriptEngine {
             if let value, !value.isUndefined, !value.isNull {
                 if value.isArray {
                     if let array = value.toArray() {
-                        output = array.map { "\($0)" }.filter { !$0.isEmpty }
+                        // 数组元素可能是对象（`[{url, method}]`）：必须转成 JSON 文本，
+                        // 直接字符串插值会得到 `[AnyHashable("url"): ...]` 这种不可解析的描述。
+                        output = array.map { element -> String in
+                            if let text = element as? String { return Self.normalizeJSON(text) }
+                            if JSONSerialization.isValidJSONObject(element),
+                               let data = try? JSONSerialization.data(withJSONObject: element),
+                               let json = String(data: data, encoding: .utf8) {
+                                return Self.normalizeJSON(json)
+                            }
+                            return "\(element)"
+                        }.filter { !$0.isEmpty && $0 != "undefined" }
                     }
                 } else {
                     let string = value.toString() ?? ""
-                    if !string.isEmpty, string != "undefined" { output = [string] }
+                    if !string.isEmpty, string != "undefined" { output = [Self.normalizeJSON(string)] }
                 }
             }
             if output.isEmpty,
