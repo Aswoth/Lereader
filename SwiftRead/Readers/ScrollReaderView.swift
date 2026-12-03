@@ -16,7 +16,9 @@ struct ScrollReaderView: View {
             if let content {
                 ScrollableTextView(attributed: content,
                                    theme: vm.theme,
-                                   textInsets: UIEdgeInsets(top: CGFloat(vm.settings.topMargin) + 8,
+                                   // 章节标题上边距：无 Logo 时在正文区域顶部额外留出这段空白；
+                                   // 有 Logo 的章节已由标题段前距控制，这里为 0。
+                                   textInsets: UIEdgeInsets(top: CGFloat(vm.settings.topMargin) + 8 + vm.scrollTopInset,
                                                             left: CGFloat(vm.settings.leftMargin),
                                                             bottom: max(60, CGFloat(vm.settings.bottomMargin) + 40),
                                                             right: CGFloat(vm.settings.rightMargin)),

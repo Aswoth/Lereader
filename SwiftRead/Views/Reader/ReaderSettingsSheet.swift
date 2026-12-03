@@ -598,11 +598,11 @@ struct ReaderSettingsSheet: View {
     private var chapterTitlePanel: some View {
         VStack(alignment: .leading, spacing: 22) {
             section("章节间距") {
-                sliderRow(title: "Logo 下方间距",
-                          value: chapterTitleBinding(\.logoBottomSpacing),
+                sliderRow(title: "标题上边距",
+                          value: chapterTitleBinding(\.titleTopSpacing),
                           range: 0...100,
                           valueText: { "\(Int($0)) pt" })
-                sliderRow(title: "标题下方间距",
+                sliderRow(title: "标题下边距",
                           value: chapterTitleBinding(\.titleBottomSpacing),
                           range: 0...120,
                           valueText: { "\(Int($0)) pt" })
@@ -610,7 +610,7 @@ struct ReaderSettingsSheet: View {
                           value: chapterTitleBinding(\.numberNameSpacing),
                           range: 0...40,
                           valueText: { "\(Int($0)) pt" })
-                Text("仅作用于每章开头的章节标题。没有 Logo 或序号时对应间距自动忽略；序号与名称分属两行时，间距作用于两行之间。")
+                Text("「标题上边距」控制标题与上方内容的距离：EPUB 有章节 Logo 时参照 Logo 下边缘，TXT 或没有 Logo 的章节参照正文区域顶部。三项间距互相独立，只作用于每章开头的标题。")
                     .font(.system(size: 11))
                     .foregroundStyle(vm.theme.secondaryColor)
             }

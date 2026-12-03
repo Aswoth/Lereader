@@ -6,19 +6,25 @@ import SwiftUI
 /// 并在测量结果可疑时自动回退到 TextKit 1（NSLayoutManager）以保证正确性。
 @MainActor
 enum Paginator {
-    static func pageRanges(for attributed: NSAttributedString, pageSize: CGSize) -> [NSRange] {
+    /// 分页。`firstPageTopInset` 用于「章节标题上边距」：
+    /// 没有 Logo 的章节里标题是文本首段，TextKit 会丢弃首段的段前距，
+    /// 因此第一页的可用高度需要扣掉这段留白，保证分页与渲染完全一致。
+    static func pageRanges(for attributed: NSAttributedString,
+                           pageSize: CGSize,
+                           firstPageTopInset: CGFloat = 0) -> [NSRange] {
         let width = max(40, pageSize.width)
         let height = max(40, pageSize.height)
         guard attributed.length > 0 else { return [] }
+        let topInset = max(0, min(firstPageTopInset, height - 40))
 
         // 正文由 TextKit 2 渲染，分页也必须使用 TextKit 2，否则行高累计差异会导致
         // 页面底部内容被裁切（尤其标题样式放大行高后更明显）。
-        let modern = textKit2Ranges(attributed, width: width, height: height)
+        let modern = textKit2Ranges(attributed, width: width, height: height, firstPageTopInset: topInset)
         if isValid(modern, length: attributed.length), !modern.isEmpty {
             return modern
         }
         // TextKit 2 结果异常时回退到 TextKit 1。
-        let legacy = textKit1Ranges(attributed, width: width, height: height)
+        let legacy = textKit1Ranges(attributed, width: width, height: height, firstPageTopInset: topInset)
         if isValid(legacy, length: attributed.length), !legacy.isEmpty {
             return legacy
         }
@@ -40,7 +46,8 @@ enum Paginator {
 
     private static func textKit2Ranges(_ attributed: NSAttributedString,
                                        width: CGFloat,
-                                       height: CGFloat) -> [NSRange] {
+                                       height: CGFloat,
+                                       firstPageTopInset: CGFloat) -> [NSRange] {
         guard attributed.length > 0 else { return [] }
         let contentStorage = NSTextContentStorage()
         contentStorage.attributedString = attributed
@@ -58,7 +65,8 @@ enum Paginator {
 
         let documentStart = contentStorage.documentRange.location
         var breaks: [Int] = [0]
-        var pageTop: CGFloat = 0
+        // 从负的页面顶端开始计，等价于第一页的可用高度少了 firstPageTopInset。
+        var pageTop: CGFloat = -firstPageTopInset
 
         // `.standard` 段按行返回相对整篇文档的绝对文本范围，避免行内相对偏移带来的断页错误。
         layoutManager.enumerateTextSegments(in: contentStorage.documentRange,
@@ -91,7 +99,8 @@ enum Paginator {
 
     private static func textKit1Ranges(_ attributed: NSAttributedString,
                                        width: CGFloat,
-                                       height: CGFloat) -> [NSRange] {
+                                       height: CGFloat,
+                                       firstPageTopInset: CGFloat) -> [NSRange] {
         let storage = NSTextStorage(attributedString: attributed)
         let layoutManager = NSLayoutManager()
         layoutManager.usesFontLeading = true
@@ -99,11 +108,13 @@ enum Paginator {
 
         var ranges: [NSRange] = []
         var glyphIndex = 0
-        let size = CGSize(width: width, height: height)
+        var isFirstPage = true
         var guardCount = 0
 
         while glyphIndex < layoutManager.numberOfGlyphs && guardCount < 10_000 {
             guardCount += 1
+            let pageHeight = isFirstPage ? max(40, height - firstPageTopInset) : height
+            let size = CGSize(width: width, height: pageHeight)
             let container = NSTextContainer(size: size)
             container.lineFragmentPadding = 0
             container.maximumNumberOfLines = 0
@@ -119,6 +130,7 @@ enum Paginator {
                 ranges.append(NSRange(location: start, length: end - start))
             }
             glyphIndex = NSMaxRange(glyphRange)
+            isFirstPage = false
         }
         return ranges
     }

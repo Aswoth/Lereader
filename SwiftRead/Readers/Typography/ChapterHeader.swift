@@ -26,6 +26,23 @@ extension NSAttributedString.Key {
 /// 只作用于每章开头的一小段内容，正文中的 h1/h2/h3 不会被标记。
 enum ChapterHeaderMarker {
 
+    /// 章节标题结构信息，供渲染层决定「标题上边距」的参照物。
+    /// - isMarked：本章开头是否存在阅读器标记的章节标题组件；
+    /// - hasLogo：标题上方是否存在章节 Logo（决定参照 Logo 下边缘还是正文区域顶部）。
+    static func headerInfo(in attributed: NSAttributedString) -> (isMarked: Bool, hasLogo: Bool) {
+        guard attributed.length > 0 else { return (false, false) }
+        var isMarked = false
+        var hasLogo = false
+        attributed.enumerateAttributes(in: NSRange(location: 0, length: attributed.length),
+                                       options: []) { attrs, _, stop in
+            guard (attrs[.srChapterFirst] as? Bool) == true else { return }
+            isMarked = true
+            hasLogo = (attrs[.srChapterHasLogo] as? Bool) ?? false
+            stop.pointee = true
+        }
+        return (isMarked, hasLogo)
+    }
+
     private struct Paragraph {
         let lineRange: NSRange
         let contentRange: NSRange

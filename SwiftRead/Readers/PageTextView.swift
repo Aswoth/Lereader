@@ -10,6 +10,9 @@ private final class PageUITextView: UITextView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // 有顶部留白时（章节标题上边距），容器尺寸由系统按 textContainerInset 推算，
+        // 这里不能再覆盖成整个 bounds，否则文本会越过底部被裁掉。
+        guard textContainerInset == .zero else { return }
         let expected = CGSize(width: bounds.width, height: bounds.height)
         if textContainer.size != expected {
             textContainer.size = expected
@@ -78,6 +81,8 @@ final class SelectionOverlayView: UIView {
 struct PageTextView: UIViewRepresentable {
     let attributed: NSAttributedString
     let version: String
+    /// 页面顶部留白：仅章节首页、且标题上方没有 Logo 时非 0，用于实现「标题上边距」。
+    var topInset: CGFloat = 0
     let theme: ReadingTheme
     let selectionEnabled: Bool
     let dictionaryEnabled: Bool
@@ -97,7 +102,7 @@ struct PageTextView: UIViewRepresentable {
         textView.isSelectable = false
         textView.isScrollEnabled = false
         textView.backgroundColor = .clear
-        textView.textContainerInset = .zero
+        textView.textContainerInset = UIEdgeInsets(top: topInset, left: 0, bottom: 0, right: 0)
         textView.textContainer.lineFragmentPadding = 0
         textView.textContainer.widthTracksTextView = true
         textView.textContainer.heightTracksTextView = true
@@ -154,6 +159,10 @@ struct PageTextView: UIViewRepresentable {
         context.coordinator.overlay?.highlightColor =
             UIColor(theme.accent).withAlphaComponent(theme.isDark ? 0.30 : 0.20)
         context.coordinator.overlay?.handleColor = UIColor(theme.accent)
+        let inset = UIEdgeInsets(top: topInset, left: 0, bottom: 0, right: 0)
+        if textView.textContainerInset != inset {
+            textView.textContainerInset = inset
+        }
         if !selectionEnabled {
             context.coordinator.clearSelection()
         }

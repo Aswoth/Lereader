@@ -46,6 +46,7 @@ struct PageUnitView: View {
                     Spacer(minLength: 0)
                     PageTextView(attributed: snapshot.attributed,
                                  version: snapshot.version,
+                                 topInset: snapshot.topInset,
                                  theme: theme,
                                  selectionEnabled: settings.textSelectionEnabled,
                                  dictionaryEnabled: settings.dictionaryEnabled,

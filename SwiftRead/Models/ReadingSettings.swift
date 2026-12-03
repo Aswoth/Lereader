@@ -198,8 +198,11 @@ enum ChapterTitleAlignment: String, Codable, CaseIterable, Identifiable, Sendabl
 /// 章节标题的独立样式配置，只作用于每章开头的标题（及章节 Logo），
 /// 不影响正文标题、页眉页脚与正文排版。
 struct ChapterTitleSettings: Codable, Equatable, Sendable {
-    /// 章节 Logo 底部到标题顶部的距离（pt）。无 Logo 时不生效。
-    var logoBottomSpacing: Double = 18
+    /// 标题上边距（pt）：标题与其上方参照元素之间的距离。
+    /// - EPUB 存在章节 Logo 时：参照 Logo 实际渲染区域的下边缘；
+    /// - TXT 或没有 Logo 的 EPUB：参照正文区域顶部。
+    /// 两种情况共用同一个值，由渲染阶段按实际布局自动选择参照物。
+    var titleTopSpacing: Double = 18
     /// 标题底部到正文顶部的距离（pt）。
     var titleBottomSpacing: Double = 28
     /// 章节序号与名称之间的间距（pt）。无序号时不生效。
@@ -217,6 +220,50 @@ struct ChapterTitleSettings: Codable, Equatable, Sendable {
     var titleCustomFontPostScriptName: String?
 
     init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case titleTopSpacing, titleBottomSpacing, numberNameSpacing
+        case fontSize, fontWeight, lineHeight, alignment
+        case titleFontFollowsBody, titleFontID, titleCustomFontPostScriptName
+        /// 1.0.1 及更早版本的「Logo 下方间距」，仅在解码时用于迁移。
+        case logoBottomSpacing
+    }
+
+    /// 自定义解码：旧版本保存的是 `logoBottomSpacing`（只对带 Logo 的 EPUB 生效），
+    /// 升级后统一迁移为 `titleTopSpacing`，避免用户已调好的间距被重置为默认值。
+    /// 这里全部使用 `decodeIfPresent`，任何一个字段缺失都不会让整份阅读设置解码失败。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let value = try c.decodeIfPresent(Double.self, forKey: .titleTopSpacing) {
+            titleTopSpacing = value
+        } else {
+            titleTopSpacing = try c.decodeIfPresent(Double.self, forKey: .logoBottomSpacing) ?? 18
+        }
+        titleBottomSpacing = try c.decodeIfPresent(Double.self, forKey: .titleBottomSpacing) ?? 28
+        numberNameSpacing = try c.decodeIfPresent(Double.self, forKey: .numberNameSpacing) ?? 10
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 26
+        fontWeight = try c.decodeIfPresent(ChapterTitleWeight.self, forKey: .fontWeight) ?? .semibold
+        lineHeight = try c.decodeIfPresent(Double.self, forKey: .lineHeight) ?? 1.35
+        alignment = try c.decodeIfPresent(ChapterTitleAlignment.self, forKey: .alignment) ?? .center
+        titleFontFollowsBody = try c.decodeIfPresent(Bool.self, forKey: .titleFontFollowsBody)
+        titleFontID = try c.decodeIfPresent(ReaderFontStyle.self, forKey: .titleFontID)
+        titleCustomFontPostScriptName = try c.decodeIfPresent(String.self, forKey: .titleCustomFontPostScriptName)
+    }
+
+    /// 编码只写新字段；旧字段 `logoBottomSpacing` 仅作为解码兼容入口存在。
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(titleTopSpacing, forKey: .titleTopSpacing)
+        try c.encode(titleBottomSpacing, forKey: .titleBottomSpacing)
+        try c.encode(numberNameSpacing, forKey: .numberNameSpacing)
+        try c.encode(fontSize, forKey: .fontSize)
+        try c.encode(fontWeight, forKey: .fontWeight)
+        try c.encode(lineHeight, forKey: .lineHeight)
+        try c.encode(alignment, forKey: .alignment)
+        try c.encodeIfPresent(titleFontFollowsBody, forKey: .titleFontFollowsBody)
+        try c.encodeIfPresent(titleFontID, forKey: .titleFontID)
+        try c.encodeIfPresent(titleCustomFontPostScriptName, forKey: .titleCustomFontPostScriptName)
+    }
 
     var followsBodyFont: Bool {
         get { titleFontFollowsBody ?? true }
@@ -497,7 +544,7 @@ struct ReadingSettings: Codable, Equatable, Sendable {
             String(format: "%.1f", footerFontSize),
             headerDivider ? "hd1" : "hd0",
             footerDivider ? "fd1" : "fd0",
-            String(format: "%.1f", chapterTitle.logoBottomSpacing),
+            String(format: "%.1f", chapterTitle.titleTopSpacing),
             String(format: "%.1f", chapterTitle.titleBottomSpacing),
             String(format: "%.1f", chapterTitle.numberNameSpacing),
             String(format: "%.1f", chapterTitle.fontSize),

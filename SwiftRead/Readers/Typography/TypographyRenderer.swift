@@ -234,8 +234,13 @@ struct TypographyRenderer {
         let isLast = (attrs[.srChapterLast] as? Bool) ?? false
         let hasLogo = (attrs[.srChapterHasLogo] as? Bool) ?? false
         if isFirst, hasLogo {
-            paragraph.paragraphSpacingBefore = CGFloat(settings.chapterTitle.logoBottomSpacing)
+            // 有 Logo 时，标题不是首段，TextKit 会正常保留段前距：
+            // 这段间距即「Logo 实际渲染区域下边缘 → 标题顶部」。
+            paragraph.paragraphSpacingBefore = CGFloat(settings.chapterTitle.titleTopSpacing)
         }
+        // 没有 Logo 时（TXT 与纯文字 EPUB 章节），标题是页面首段，
+        // TextKit 会丢弃首段的 paragraphSpacingBefore，因此改用页面顶部留白实现，
+        // 见 PageTextView.topInset / Paginator.firstPageTopInset。
         if part == .number, !isLast {
             // 序号与名称分属两个段落时，间距作用于两段之间。
             paragraph.paragraphSpacing = CGFloat(settings.chapterTitle.numberNameSpacing)

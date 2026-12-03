@@ -22,6 +22,8 @@ struct PageSnapshot: Identifiable {
     let chapterTitle: String
     let attributed: NSAttributedString
     let version: String
+    /// 页面顶部留白：章节标题是本页首段且没有 Logo 时，用它实现「标题上边距」。
+    var topInset: CGFloat = 0
 
     var overallProgress: Double {
         let chapterFraction = Double(pageIndex) / Double(max(pageCount, 1))
@@ -366,7 +368,7 @@ final class ReaderViewModel: ObservableObject {
                     self.chapterStates[index] = .completed
                     return true
                 }
-                let ranges = Paginator.pageRanges(for: styled, pageSize: self.pageSize)
+                let ranges = Paginator.pageRanges(for: styled, pageSize: self.pageSize, firstPageTopInset: self.firstPageTopInset(for: index))
                 guard !ranges.isEmpty else { throw BookDocumentError.emptyChapter }
                 self.pageRanges[index] = ranges
                 // 落盘成功后才算 completed；失败则下次打开自动重排。
@@ -436,6 +438,23 @@ final class ReaderViewModel: ObservableObject {
         updateProgress()
     }
 
+    /// 章节第一页为「标题上边距」预留的顶部留白。
+    /// 有 Logo 的章节由标题段前距负责（参照 Logo 下边缘），这里返回 0；
+    /// 没有 Logo（TXT、纯文字 EPUB）时标题是文本首段，TextKit 会丢弃首段段前距，
+    /// 因此改为在页面顶部留出这段空白。
+    func firstPageTopInset(for chapter: Int) -> CGFloat {
+        guard settings.showChapterTitle,
+              let styled = styledContents[chapter] else { return 0 }
+        let info = ChapterHeaderMarker.headerInfo(in: styled)
+        guard info.isMarked, !info.hasLogo else { return 0 }
+        return CGFloat(max(0, settings.chapterTitle.titleTopSpacing))
+    }
+
+    /// 滚动模式使用同一段留白，保证两种阅读模式表现一致。
+    var scrollTopInset: CGFloat {
+        firstPageTopInset(for: currentChapter)
+    }
+
     private func makeSnapshot(chapter: Int, page: Int, ranges: [NSRange]) -> PageSnapshot? {
         guard ranges.indices.contains(page),
               let content = contents[chapter],
@@ -460,7 +479,8 @@ final class ReaderViewModel: ObservableObject {
                             pageCount: ranges.count,
                             chapterTitle: content.title,
                             attributed: attributed,
-                            version: version)
+                            version: version,
+                            topInset: page == 0 ? firstPageTopInset(for: chapter) : 0)
     }
 
     private func updateProgress() {
