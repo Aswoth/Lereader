@@ -79,11 +79,18 @@ final class LegadoJavaScriptEngine {
             }
 
             js.setObject(input, forKeyedSubscript: "result" as NSString)
+            // 阅读 3.0 的 JS 规则里 `src` 表示「当前页面的源码」，正文规则常用
+            // `src.match(/token=.../)` 这类写法，不注入会直接抛 ReferenceError。
+            js.setObject(input, forKeyedSubscript: "src" as NSString)
             js.setObject(context.baseURL?.absoluteString ?? "", forKeyedSubscript: "baseUrl" as NSString)
             js.setObject(context.page, forKeyedSubscript: "page" as NSString)
             js.setObject(context.source.name, forKeyedSubscript: "sourceName" as NSString)
             js.setObject(context.book, forKeyedSubscript: "book" as NSString)
             js.setObject(context.variables, forKeyedSubscript: "vars" as NSString)
+            // 阅读 3.0 的脚本直接引用 `key` / `page`，不注入会抛 ReferenceError（不是 undefined）。
+            for (name, value) in context.variables {
+                js.setObject(value, forKeyedSubscript: name as NSString)
+            }
             self.installJavaBridge(in: js, source: context.source)
             self.installPolyfills(in: js)
             JsoupBridge.install(in: js)
@@ -155,6 +162,7 @@ final class LegadoJavaScriptEngine {
             js.setObject(console, forKeyedSubscript: "console" as NSString)
             self.installJavaBridge(in: js, source: source)
             self.installPolyfills(in: js)
+            js.setObject("1", forKeyedSubscript: "page" as NSString)
             JsoupBridge.install(in: js)
             if let source { self.installScriptLibrary(in: js, source: source) }
 

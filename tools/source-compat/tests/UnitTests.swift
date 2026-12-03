@@ -199,6 +199,26 @@ struct UnitTests {
             result: "", context: context)
         check("JS 返回对象数组序列化", jsArray.joined(separator: "|"), #"{"url":"https://x/1.html"}|{"url":"https://x/2.html","method":"POST"}"#)
 
+        print("JS 全局注入")
+        var ctxWithKey = LegadoRuleContext(source: source, baseURL: URL(string: "https://example.com/"))
+        ctxWithKey.variables = ["key": "斗罗", "page": "2"]
+        check("key 作为全局变量可见",
+              LegadoJavaScriptEngine.shared.evaluate("key + '/' + page", result: "", context: ctxWithKey).first ?? "",
+              "斗罗/2")
+        check("JS 里可拼出搜索地址",
+              LegadoJavaScriptEngine.shared.evaluate("'/s?q=' + encodeURIComponent(key)", result: "", context: ctxWithKey).first ?? "",
+              "/s?q=%E6%96%97%E7%BD%97")
+
+        print("Cookie 挑战页")
+        let challenge = """
+        <html><body><script>(function(){var d=new Date();var t=(882654).toString(36)+"_"+(1583867302136).toString(36);document.cookie="__cn_v="+t+"; expires=x; path=/";if(document.cookie.indexOf("__cn_v=")!==-1){location.reload();}else{document.body.innerHTML="no";}})();</script></body></html>
+        """
+        check("识别挑战页", "\(BookSourceNetwork.isCookieChallenge(challenge))", "true")
+        let cookies = BookSourceNetwork.solveCookieChallenge(challenge, url: URL(string: "https://ixdzs8.com/new/")!)
+        check("解出 cookie 名", cookies?.keys.first ?? "", "__cn_v")
+        check("cookie 值非空", (cookies?["__cn_v"]?.isEmpty == false) ? "yes" : "no", "yes")
+        check("普通页面不误判", "\(BookSourceNetwork.isCookieChallenge("<html><body>正文</body></html>"))", "false")
+
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)
     }

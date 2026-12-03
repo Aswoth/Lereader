@@ -194,7 +194,27 @@ final class BookSourceService {
         let raw = source.searchURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { throw BookSourceServiceError.noSearchRule }
 
-        var spec = LegadoRequestSpec.parse(raw).expanded(keyword: keyword, page: page, source: source)
+        // searchUrl 允许写成 JS（返回地址或 `{url, method, body}`），天悦一类的书源就是这种写法。
+        var searchTemplate = raw
+        if LegadoExplore.isScript(raw) {
+            let context = LegadoRuleContext(source: source, baseURL: URL(string: source.sourceURL),
+                                            variables: ["key": keyword, "page": "\(page)"])
+            var code = raw
+            if code.hasPrefix("@js:") { code = String(code.dropFirst(4)) }
+            if code.hasPrefix("<js>") {
+                code = String(code.dropFirst(4))
+                if let end = code.range(of: "</js>") { code = String(code[..<end.lowerBound]) }
+            }
+            let output = LegadoJavaScriptEngine.shared.evaluate(code, result: keyword, context: context).first ?? ""
+            guard !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw BookSourceServiceError.ruleFailed("searchUrl 脚本没有返回地址")
+            }
+            searchTemplate = output
+        }
+
+        var spec = LegadoRequestSpec.objectSpec(from: searchTemplate)
+            ?? LegadoRequestSpec.parse(searchTemplate)
+        spec = spec.expanded(keyword: keyword, page: page, source: source)
         guard let absolute = absoluteURL(spec.url, source: source) else {
             throw BookSourceServiceError.ruleFailed("搜索地址无法解析")
         }
@@ -652,6 +672,12 @@ final class BookSourceService {
     private func jsonFieldValue(_ rule: String, item: Any, context: LegadoRuleContext) -> String {
         var trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         if let expanded = LegadoRuleEngine.expandTemplates(trimmed, item: item, document: nil, context: context) {
+            // 模板展开后已经是具体地址（bookUrl 常见写法）就直接返回，
+            // 不能再当成 JSONPath 重新求值一次，否则会得到空串。
+            let concrete = expanded.trimmingCharacters(in: .whitespacesAndNewlines)
+            if concrete.contains("://") || concrete.hasPrefix("/") {
+                return concrete
+            }
             trimmed = expanded
         }
         let (body, regex, replacement) = LegadoRuleEngine.splitRegex(trimmed)

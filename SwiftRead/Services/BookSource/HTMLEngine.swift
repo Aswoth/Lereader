@@ -346,6 +346,15 @@ final class HTMLDocument {
         }
         var selector = step
         var index: Int?
+        var excluded: Int?
+        // `tag.tr!0`：阅读 3.0 用 `!n` 表示排除第 n 个（表头行最常见）。
+        if let bang = selector.lastIndex(of: "!"), bang > selector.startIndex {
+            let suffix = String(selector[selector.index(after: bang)...])
+            if let number = Int(suffix) {
+                excluded = number
+                selector = String(selector[..<bang])
+            }
+        }
         // 形如 tag.div.0 / div.1 / .clearfix.1：末尾数字是序号。
         // 这里必须按最后一个点截断，不能 split 后重组，否则 `.clearfix.1` 会丢掉前缀的点。
         if let dot = selector.range(of: ".", options: .backwards),
@@ -363,6 +372,12 @@ final class HTMLDocument {
         var unique: [HTMLNode] = []
         for node in matched where !seen.contains(ObjectIdentifier(node)) {
             seen.insert(ObjectIdentifier(node)); unique.append(node)
+        }
+        if let excluded {
+            let offset = excluded >= 0 ? excluded : unique.count + excluded
+            if offset >= 0 && offset < unique.count {
+                unique.remove(at: offset)
+            }
         }
         if let index {
             if index >= 0 {

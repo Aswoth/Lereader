@@ -16,6 +16,10 @@ struct DiagnosticStage: Codable, Identifiable {
     var detail: String
     var count: Int
     var milliseconds: Int
+    /// 失败归因：engine / network / site / blocked / certificate / timeout / unsupported / auth
+    var reason: String? = nil
+    /// 正文质量分（仅正文项有值，0～100）
+    var quality: Int? = nil
 
     var symbol: String {
         switch status {
@@ -28,8 +32,23 @@ struct DiagnosticStage: Codable, Identifiable {
     var statusText: String {
         switch status {
         case .pass: return "成功"
-        case .fail: return "失败"
+        case .fail: return reasonLabel ?? "失败"
         case .skip: return "未配置"
+        }
+    }
+
+    /// 归因的中文说明，报告与界面都用它，避免把「站点 403」写成「引擎缺陷」。
+    var reasonLabel: String? {
+        switch reason {
+        case "engine": return "引擎问题"
+        case "network": return "网络错误"
+        case "site": return "站点异常"
+        case "blocked": return "站点拦截"
+        case "certificate": return "证书无效"
+        case "timeout": return "超时"
+        case "unsupported": return "能力未实现"
+        case "auth": return "需要登录"
+        default: return nil
         }
     }
 }
@@ -195,23 +214,36 @@ final class BookSourceDiagnostics: ObservableObject {
                                     ? "解析到 0 个分类（\(exploreKind)）"
                                     : "\(categories.count) 个分类，首个：\(categories.first?.name ?? "")",
                                 count: categories.count,
-                                ms: outcome.ms))
+                                ms: outcome.ms,
+                                reason: Self.classify(outcome.error)))
         }
 
         // 3) 书籍列表
         var books: [RemoteBook] = []
-        if let category = categories.first(where: { !$0.url.isEmpty }) ?? categories.first {
-            let outcome = await Self.timed {
-                try await Self.service.books(in: category, source: source, page: 1, forceRefresh: true)
+        // 分类的「全部 / 首页」项常常是空 URL，落到书源首页后没有列表节点。
+        // 检测时按顺序最多试 3 个真实分类，避免把「首个分类是首页」误判成书源不可用。
+        let candidates = categories.filter { !$0.url.isEmpty }.prefix(3)
+        if !candidates.isEmpty {
+            var lastOutcome: Outcome<[RemoteBook]>?
+            for category in candidates {
+                let outcome = await Self.timed {
+                    try await Self.service.books(in: category, source: source, page: 1, forceRefresh: true)
+                }
+                lastOutcome = outcome
+                if let value = outcome.value, !value.isEmpty {
+                    books = value
+                    break
+                }
             }
-            books = outcome.value ?? []
+            let outcome = lastOutcome ?? Outcome(value: [], error: nil, ms: 0)
             stages.append(Self.stage(key: .books,
                                 ok: !books.isEmpty,
                                 detail: books.isEmpty
                                     ? (outcome.error?.localizedDescription ?? "0 本")
                                     : "\(books.count) 本，首本：\(books.first?.name ?? "")",
                                 count: books.count,
-                                ms: outcome.ms))
+                                ms: outcome.ms,
+                                reason: Self.classify(outcome.error)))
         } else {
             stages.append(.init(key: "books", title: StageKey.books.title, status: .skip,
                                 detail: "没有可用分类", count: 0, milliseconds: 0))
@@ -226,16 +258,22 @@ final class BookSourceDiagnostics: ObservableObject {
                 let url = book.coverURL
                 let referer = book.bookURL.isEmpty ? source.sourceURL : book.bookURL
                 let outcome = await Self.timed {
-                    try await Self.checkCover(urlString: url, source: source, referer: referer)
+                    await BookSourceImageLoader.shared.load(urlString: url,
+                                                            sourceID: source.id,
+                                                            referer: referer,
+                                                            useCache: false)
                 }
-                let size = outcome.value ?? 0
+                let result = outcome.value
+                let size = result?.bytes ?? 0
+                let ok = (result?.image != nil)
                 stages.append(Self.stage(key: .cover,
-                                    ok: size > 0,
-                                    detail: size > 0
-                                        ? "\(url.prefix(60)) · \(size / 1024) KB"
-                                        : (outcome.error?.localizedDescription ?? "图片解码失败"),
+                                    ok: ok,
+                                    detail: ok
+                                        ? "\(url.prefix(56)) · \(size / 1024) KB"
+                                        : (result?.failure?.rawValue ?? outcome.error?.localizedDescription ?? "图片解码失败"),
                                     count: size,
-                                    ms: outcome.ms))
+                                    ms: outcome.ms,
+                                    reason: ok ? nil : Self.coverReason(result?.failure)))
             }
         } else {
             stages.append(.init(key: "cover", title: StageKey.cover.title, status: .skip,
@@ -261,7 +299,8 @@ final class BookSourceDiagnostics: ObservableObject {
                                     ? (outcome.error?.localizedDescription ?? "0 条结果")
                                     : "关键词「\(query)」→ \(hits.count) 条，首条：\(hits.first?.name ?? "")",
                                 count: hits.count,
-                                ms: outcome.ms))
+                                ms: outcome.ms,
+                                reason: Self.classify(outcome.error)))
         }
 
         // 6) 详情 / 7) 目录 / 8) 正文
@@ -276,7 +315,8 @@ final class BookSourceDiagnostics: ObservableObject {
                                     "书名 \($0.name) · 作者 \($0.author.isEmpty ? "空" : $0.author) · 简介 \($0.intro.count) 字"
                                 } ?? (detailOutcome.error?.localizedDescription ?? "详情为空"),
                                 count: detail?.intro.count ?? 0,
-                                ms: detailOutcome.ms))
+                                ms: detailOutcome.ms,
+                                reason: Self.classify(detailOutcome.error)))
 
             let chapters = detail?.chapters ?? []
             stages.append(Self.stage(key: .toc,
@@ -285,20 +325,33 @@ final class BookSourceDiagnostics: ObservableObject {
                                     ? "目录 0 章"
                                     : "\(chapters.count) 章，首章：\(chapters.first?.name ?? "")",
                                 count: chapters.count,
-                                ms: detailOutcome.ms))
+                                ms: detailOutcome.ms,
+                                reason: chapters.isEmpty ? Self.classify(detailOutcome.error) : nil))
 
             if let chapter = chapters.first {
                 let contentOutcome = await Self.timed {
                     try await Self.service.content(for: chapter, book: book, source: source)
                 }
                 let text = contentOutcome.value?.text ?? ""
+                let quality = ContentQuality.evaluate(text, chapterTitle: chapter.name, bookTitle: book.name)
+                // 只看字数的老标准会让「上一章 / 目录 / 下一页」这类导航块蒙混过关，
+                // 这里要求质量分至少达到 warning 下限，并把具体问题写进报告。
+                let ok = !text.isEmpty && quality.verdict != .fail
+                let detail: String
+                if text.isEmpty {
+                    detail = contentOutcome.error?.localizedDescription ?? "正文为空"
+                } else {
+                    detail = "\(quality.characters) 字 / \(quality.paragraphs) 段 · 质量 \(quality.score) 分"
+                        + (quality.issues.isEmpty ? "" : " · " + quality.summary)
+                        + " · 开头：\(text.prefix(18))…"
+                }
                 stages.append(Self.stage(key: .content,
-                                    ok: text.count >= 80,
-                                    detail: text.isEmpty
-                                        ? (contentOutcome.error?.localizedDescription ?? "正文为空")
-                                        : "\(text.count) 字，开头：\(text.prefix(24))…",
-                                    count: text.count,
-                                    ms: contentOutcome.ms))
+                                    ok: ok,
+                                    detail: detail,
+                                    count: quality.characters,
+                                    ms: contentOutcome.ms,
+                                    reason: ok ? nil : (quality.verdict == .fail ? "engine" : nil),
+                                    quality: quality.score))
             } else {
                 stages.append(.init(key: "content", title: StageKey.content.title, status: .skip,
                                     detail: "没有章节可测", count: 0, milliseconds: 0))
@@ -334,18 +387,16 @@ final class BookSourceDiagnostics: ObservableObject {
         return text.isEmpty ? name : text
     }
 
-    nonisolated private static func checkCover(urlString: String, source: BookSource, referer: String) async throws -> Int {
-        var headers = BookSourceService.shared.resolvedHeaders(for: source)
-        if headers.keys.first(where: { $0.lowercased() == "referer" }) == nil {
-            headers["Referer"] = referer
+    nonisolated private static func coverReason(_ failure: BookSourceImageLoader.Failure?) -> String {
+        switch failure {
+        case .antiLeech: return "blocked"
+        case .http: return "site"
+        case .timeout: return "timeout"
+        case .transport: return "network"
+        case .decode: return "site"
+        case .badURL, .emptyURL: return "engine"
+        case .none: return "engine"
         }
-        let response = try await BookSourceNetwork.shared.fetch(urlString: urlString,
-                                                                headers: headers,
-                                                                referer: referer)
-        guard let image = UIImage(data: response.data), image.size.width > 0 else {
-            throw BookSourceServiceError.ruleFailed("返回内容不是图片（\(response.data.count) B）")
-        }
-        return response.data.count
     }
 
     // MARK: - 工具
@@ -430,10 +481,66 @@ final class BookSourceDiagnostics: ObservableObject {
                        ok: Bool,
                        detail: String,
                        count: Int,
-                       ms: Int) -> DiagnosticStage {
+                       ms: Int,
+                       reason: String? = nil,
+                       quality: Int? = nil) -> DiagnosticStage {
         DiagnosticStage(key: key.rawValue, title: key.title,
                         status: ok ? .pass : .fail,
-                        detail: detail, count: count, milliseconds: ms)
+                        detail: detail, count: count, milliseconds: ms,
+                        reason: ok ? nil : (reason ?? "engine"),
+                        quality: quality)
+    }
+
+    /// 把错误归到「引擎 / 网络 / 站点 / 拦截 / 证书 / 超时」之一。
+    ///
+    /// 这一步的意义是：报告不能把站点 403、证书无效算成引擎缺陷，
+    /// 也不能把引擎的选择器缺陷说成「站点结构变化」。
+    nonisolated static func classify(_ error: Error?) -> String {
+        guard let error else { return "engine" }
+        if let net = error as? BookSourceNetworkError {
+            switch net {
+            case .timeout:
+                return "timeout"
+            case .httpStatus(let code):
+                if code == 403 || code == 429 { return "blocked" }
+                return "site"
+            case .emptyResponse, .decodingFailed:
+                return "site"
+            case .invalidURL:
+                return "engine"
+            case .transport(let message):
+                let lower = message.lowercased()
+                if lower.contains("certificate") || lower.contains("ssl") || lower.contains("tls") {
+                    return "certificate"
+                }
+                if lower.contains("hostname") || lower.contains("offline")
+                    || lower.contains("connection") || lower.contains("network") {
+                    return "network"
+                }
+                return "network"
+            }
+        }
+        if let service = error as? BookSourceServiceError {
+            switch service {
+            case .noExploreRule, .noSearchRule, .noContentRule:
+                return "unsupported"
+            case .unsupported:
+                return "unsupported"
+            case .emptyResult:
+                return "engine"
+            case .ruleFailed(let message):
+                let lower = message.lowercased()
+                if lower.contains("超时") { return "timeout" }
+                if lower.contains("http 4") { return "site" }
+                if lower.contains("证书") { return "certificate" }
+                if lower.contains("网络请求失败") { return "network" }
+                return "engine"
+            }
+        }
+        let text = error.localizedDescription.lowercased()
+        if text.contains("超时") || text.contains("timed out") { return "timeout" }
+        if text.contains("certificate") { return "certificate" }
+        return "engine"
     }
 
     // MARK: - 导出
