@@ -41,7 +41,46 @@ struct UnitTests {
     </body></html>
     """
 
-    static func main() {
+
+    // MARK: - M14 测试辅助
+
+    /// 不联网的取数器：记录调用次数与被传进来的章节（含 requestSpec）。
+    final class FakeProvider: RemoteChapterProviding, @unchecked Sendable {
+        var toc: RemoteBookDetail
+        var texts: [String: String]
+        var failOnce: Set<String> = []
+        var delayNanoseconds: UInt64 = 0
+        private let lock = NSLock()
+        private var callLog: [RemoteChapter] = []
+        private var failed: Set<String> = []
+
+        init(toc: RemoteBookDetail, texts: [String: String]) {
+            self.toc = toc
+            self.texts = texts
+        }
+
+        var calls: [RemoteChapter] {
+            lock.lock(); defer { lock.unlock() }
+            return callLog
+        }
+
+        func tableOfContents(link: RemoteBookLink) async throws -> RemoteBookDetail { toc }
+
+        func chapterText(_ chapter: RemoteChapter, link: RemoteBookLink) async throws -> String {
+            lock.lock()
+            callLog.append(chapter)
+            let shouldFail = failOnce.contains(chapter.id) && !failed.contains(chapter.id)
+            if shouldFail { failed.insert(chapter.id) }
+            lock.unlock()
+            if delayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+            }
+            if shouldFail { throw URLError(.notConnectedToInternet) }
+            return texts[chapter.id] ?? ""
+        }
+    }
+
+    static func main() async {
         let document = HTMLDocument.parse(html)
         let source = BookSource.placeholder
         let context = LegadoRuleContext(source: source,
@@ -355,6 +394,134 @@ struct UnitTests {
         check("章节地址取 href",
               bzNodes.first.flatMap { LegadoRuleEngine.values("a@href", in: [$0], context: context).first } ?? "",
               "/b/1")
+
+
+        print("远程书籍适配（M14）")
+        let linkA = RemoteBookLink(sourceID: UUID(),
+                                   sourceURL: "https://a.example",
+                                   sourceName: "源A",
+                                   bookURL: "https://a.example/book/1",
+                                   bookName: "同名书",
+                                   author: "作者甲")
+        let decoded = RemoteBookLink.decode(linkA.encoded())
+        check("链接可编码解码", decoded?.bookURL ?? "", "https://a.example/book/1")
+        check("书架去重键含书源", linkA.shelfKey, "https://a.example#https://a.example/book/1")
+
+        let getChapter = RemoteChapter(name: "第1章 起", url: "https://a.example/read/1")
+        var postChapter = RemoteChapter(name: "第2章 承", url: "https://a.example/api/read")
+        postChapter.requestSpec = LegadoRequestSpec(url: "https://a.example/api/read",
+                                                    method: "POST",
+                                                    body: #"{"seq":[2]}"#,
+                                                    headers: ["Q-GUID": "x"])
+        let mapped = RemoteChapterMapper.chapters(from: [getChapter, postChapter])
+        check("章节索引连续", mapped.map { "\($0.index)" }.joined(separator: ","), "0,1")
+        check("章节标题映射", mapped.map(\.title).joined(separator: "|"), "第1章 起|第2章 承")
+        check("章节 URL 保留", mapped[1].href ?? "", "https://a.example/api/read")
+        check("章节 ID 不塌成同一条",
+              getChapter.id == postChapter.id ? "相同" : "不同", "不同")
+        check("章节 ID 含请求体",
+              postChapter.id.contains("seq") ? "是" : "否", "是")
+
+        check("按章节 ID 恢复位置",
+              "\(ChapterLocator.index(preferredKey: postChapter.id, storedIndex: 0, chapterKeys: [getChapter.id, postChapter.id]))",
+              "1")
+        check("ID 不存在时退回索引",
+              "\(ChapterLocator.index(preferredKey: "已删除的章节", storedIndex: 1, chapterKeys: [getChapter.id, postChapter.id]))",
+              "1")
+        check("索引越界收敛",
+              "\(ChapterLocator.index(preferredKey: nil, storedIndex: 9, chapterKeys: [getChapter.id]))",
+              "0")
+        check("空目录返回 0",
+              "\(ChapterLocator.index(preferredKey: "x", storedIndex: 3, chapterKeys: []))",
+              "0")
+        check("正文归一化",
+              RemoteChapterMapper.normalize("第一段\r\n\r\n第二段\u{3000}结束"),
+              "第一段\n第二段  结束")
+
+        // 缓存键必须区分书源与书籍，否则不同书的同名字段会互相覆盖。
+        let linkB = RemoteBookLink(sourceID: UUID(), sourceURL: "https://b.example",
+                                   sourceName: "源B", bookURL: "https://b.example/book/1",
+                                   bookName: "同名书")
+        check("不同书源键不同",
+              RemoteChapterCache.cacheKey(chapter: getChapter, link: linkA)
+                == RemoteChapterCache.cacheKey(chapter: getChapter, link: linkB) ? "相同" : "不同",
+              "不同")
+        let linkA2 = RemoteBookLink(sourceID: linkA.sourceID, sourceURL: linkA.sourceURL,
+                                    sourceName: linkA.sourceName,
+                                    bookURL: "https://a.example/book/2", bookName: "另一本")
+        check("不同书籍键不同",
+              RemoteChapterCache.cacheKey(chapter: getChapter, link: linkA)
+                == RemoteChapterCache.cacheKey(chapter: getChapter, link: linkA2) ? "相同" : "不同",
+              "不同")
+
+        let toc = RemoteBookDetail(name: "同名书", author: "作者甲", kind: "", intro: "",
+                                   coverURL: "", lastChapter: "",
+                                   chapters: [getChapter, postChapter])
+        let remoteDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("remote-cache-\(UUID().uuidString)", isDirectory: true)
+        let provider = FakeProvider(toc: toc, texts: [getChapter.id: "第一段\n第二段",
+                                                      postChapter.id: "第二章正文"])
+        let cache = RemoteChapterCache(provider: provider, directory: remoteDir)
+
+        do {
+                let text = try await cache.text(for: postChapter, link: linkA)
+                check("缓存读到正文", text, "第二章正文")
+                let received = provider.calls.last
+                check("逐章 POST 请求被完整保留", received?.requestSpec?.method ?? "", "POST")
+                check("逐章请求 body 保留",
+                      received?.requestSpec?.body?.contains("seq") == true ? "是" : "否", "是")
+                check("逐章请求 headers 保留",
+                      received?.requestSpec?.headers["Q-GUID"] ?? "", "x")
+
+                let again = try await cache.text(for: postChapter, link: linkA)
+                check("二次读取命中缓存", again, "第二章正文")
+                check("同一章只请求一次", "\(provider.calls.count)", "1")
+
+                // 并发请求同一章：应合并成一次。
+                let chapter2 = RemoteChapter(name: "第3章", url: "https://a.example/read/3")
+                provider.texts[chapter2.id] = "第三章正文"
+                provider.delayNanoseconds = 120_000_000
+                async let r1 = cache.text(for: chapter2, link: linkA)
+                async let r2 = cache.text(for: chapter2, link: linkA)
+                async let r3 = cache.text(for: chapter2, link: linkA)
+                let values = try await [r1, r2, r3]
+                check("并发请求合并", "\(values.count)", "3")
+                check("并发只发一次请求", "\(provider.calls.filter { $0.id == chapter2.id }.count)", "1")
+
+                // 失败不落盘：第一次抛错，第二次重试成功。
+                let flaky = RemoteChapter(name: "第4章", url: "https://a.example/read/4")
+                provider.texts[flaky.id] = "重试后的正文"
+                provider.failOnce.insert(flaky.id)
+                var firstFailed = false
+                do { _ = try await cache.text(for: flaky, link: linkA) } catch { firstFailed = true }
+                check("首次失败会抛出", firstFailed ? "是" : "否", "是")
+                let retried = try? await cache.text(for: flaky, link: linkA)
+                check("失败后重试成功", retried ?? "", "重试后的正文")
+
+                // 空正文不缓存：再读仍会请求。
+                let blank = RemoteChapter(name: "第5章", url: "https://a.example/read/5")
+                _ = try? await cache.text(for: blank, link: linkA)
+                _ = try? await cache.text(for: blank, link: linkA)
+                check("空正文不落盘", "\(provider.calls.filter { $0.id == blank.id }.count)", "2")
+
+                // 磁盘缓存：新实例（模拟重启）不再请求站点。
+                _ = try? await cache.text(for: getChapter, link: linkA)
+                let cache2 = RemoteChapterCache(provider: provider, directory: remoteDir)
+                let before = provider.calls.count
+                let fromDisk = try? await cache2.text(for: getChapter, link: linkA)
+                check("重启后命中磁盘缓存", fromDisk ?? "", "第一段\n第二段")
+                check("磁盘命中不发请求", "\(provider.calls.count - before)", "0")
+
+                let cache3 = RemoteChapterCache(provider: provider, directory: remoteDir)
+                await cache.removeCache(link: linkA)
+                let afterClear = provider.calls.count
+                _ = try? await cache3.text(for: getChapter, link: linkA)
+                check("删书清缓存后会重新请求",
+                      "\(provider.calls.count - afterClear)", "1")
+        } catch {
+            check("缓存流程异常", "\(error)", "")
+        }
+        try? FileManager.default.removeItem(at: remoteDir)
 
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)
