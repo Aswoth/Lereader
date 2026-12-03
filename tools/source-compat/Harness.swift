@@ -171,10 +171,20 @@ struct Harness {
                                  detail?.intro.count ?? 0, outcome))
 
             let chapters = detail?.chapters ?? []
-            stages.append(result("toc", "目录", !chapters.isEmpty,
-                                 chapters.isEmpty ? "目录 0 章"
+            let tocIssue = detail?.tocIssue
+            let tocReasons: [TocIssue: String] = [
+                .requestFailed: detail?.tocFailure.map(classify) ?? "network",
+                .requestNotSent: "engine", .noRule: "engine",
+                .emptyList: "engine", .fieldMapping: "engine",
+                .parseFailed: "engine", .empty: "site"
+            ]
+            var tocStage = result("toc", "目录", !chapters.isEmpty,
+                                  chapters.isEmpty
+                                    ? "目录 0 章（\(tocIssue?.label ?? "原因未知")）"
                                     : "\(chapters.count) 章，首章：\(chapters.first!.name)",
-                                 chapters.count, outcome))
+                                  chapters.count, outcome)
+            if chapters.isEmpty { tocStage.reason = tocReasons[tocIssue ?? .emptyList] ?? "engine" }
+            stages.append(tocStage)
 
             if let chapter = chapters.first {
                 let contentOutcome = await timed {
