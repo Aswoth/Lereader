@@ -36,6 +36,10 @@ struct BookListRow: View {
         if let title = chapterInfo?.lastTitle, !title.isEmpty {
             return "最后一章：\(title)"
         }
+        // 远程书籍不在书架里拉目录，用上次阅读时记录的章数，避免「暂无目录」的误导。
+        if book.isRemote, book.remoteChapterCount > 0 {
+            return "共 \(book.remoteChapterCount) 章"
+        }
         if isLoadingChapters { return "最后一章：正在获取目录…" }
         return chapterLoadFailed ? "最后一章：暂无目录" : "最后一章：等待加载"
     }

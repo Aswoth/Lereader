@@ -40,12 +40,24 @@ enum BookFileStore {
         }
         TXTIndexStore.remove(bookID: book.id)
         ChapterLayoutStore.remove(bookID: book.id)
+        if let link = book.remoteLink {
+            RemoteChapterCacheDisk.remove(link: link)
+        }
     }
 }
 
 @MainActor
 enum BookDocumentFactory {
     static func makeDocument(for book: Book) async throws -> BookDocument {
+        // 远程书籍没有本地文件，必须在检查文件之前分流，否则会被判成「文件已删除」。
+        if book.isRemote {
+            guard let link = book.remoteLink else {
+                throw RemoteReadError.sourceMissing(book.title)
+            }
+            return try await RemoteBookDocument.open(bookID: book.id,
+                                                     title: book.title,
+                                                     link: link)
+        }
         let url = BookFileStore.storedURL(for: book)
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw BookDocumentError.fileNotFound
@@ -62,6 +74,9 @@ enum BookDocumentFactory {
                                     url: url,
                                     fallbackTitle: book.title,
                                     fallbackAuthor: book.author)
+        case .remote:
+            // 上面已处理；保留分支是为了让新增格式在编译期被检查到。
+            throw RemoteReadError.sourceMissing(book.title)
         }
     }
 }

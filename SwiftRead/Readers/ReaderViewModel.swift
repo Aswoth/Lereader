@@ -72,6 +72,8 @@ final class ReaderViewModel: ObservableObject {
     @Published private(set) var chapterStates: [Int: ChapterLayoutState] = [:]
     /// 当前章节确实没有可显示的正文（解码失败或整章只有标题）。
     @Published private(set) var contentUnavailable = false
+    /// 当前章节加载失败的具体原因（网络 / 空正文 / 质量不合格），供占位页展示。
+    @Published private(set) var chapterErrorText: String?
 
     private(set) var document: BookDocument?
     private var context: ModelContext?
@@ -196,7 +198,20 @@ final class ReaderViewModel: ObservableObject {
             if let initialChapter {
                 currentChapter = min(max(initialChapter, 0), max(chapters.count - 1, 0))
             } else {
-                currentChapter = min(max(book.lastReadChapter, 0), max(chapters.count - 1, 0))
+                let stored = min(max(book.lastReadChapter, 0), max(chapters.count - 1, 0))
+                // 远程书籍的目录可能刷新：先用稳定章节 ID 找回上次那一章，
+                // 只有 ID 已不存在时才退回旧索引，避免「目录一变就读到别的章」。
+                if book.isRemote,
+                   !book.remoteChapterKey.isEmpty,
+                   let matched = document.chapterIndex(forStableKey: book.remoteChapterKey) {
+                    currentChapter = matched
+                } else {
+                    currentChapter = stored
+                }
+            }
+            if book.isRemote, context != nil, book.remoteChapterCount != chapters.count {
+                book.remoteChapterCount = chapters.count
+                try? context?.save()
             }
             if let initialOffset {
                 pendingAnchor = max(0, initialOffset)
@@ -299,7 +314,10 @@ final class ReaderViewModel: ObservableObject {
         // 逐章按需排版：只处理当前章节；空章节自动向后跳过，避免停在空白页。
         var prepared = await prepareChapter(targetChapter)
         var skips = 0
-        while !prepared, skips < 2, targetChapter + 1 < chapters.count {
+        // 本地书遇到「只有标题的空章节」可以向后跳过；远程书的失败多为网络/站点原因，
+        // 跳章会让读者以为内容被切换，必须停在原章并给出错误提示。
+        let allowsAutoSkip = document?.format != .remote
+        while !prepared, allowsAutoSkip, skips < 2, targetChapter + 1 < chapters.count {
             targetChapter += 1
             skips += 1
             prepared = await prepareChapter(targetChapter)
@@ -346,6 +364,7 @@ final class ReaderViewModel: ObservableObject {
            styledContents[index] != nil,
            pageRangesForPrepared(index) != nil {
             chapterStates[index] = .completed
+            if index == currentChapter { chapterErrorText = nil }
             return true
         }
         if let existing = chapterTasks[index] {
@@ -353,6 +372,7 @@ final class ReaderViewModel: ObservableObject {
         }
 
         chapterStates[index] = .layingOut
+        if index == currentChapter { chapterErrorText = nil }
         let task = Task { [weak self] () -> Bool in
             guard let self, let document = self.document else { return false }
             do {
@@ -377,12 +397,17 @@ final class ReaderViewModel: ObservableObject {
                                                     chapter: index,
                                                     ranges: ranges)
                 self.chapterStates[index] = saved ? .completed : .failed
+                if index == self.currentChapter { self.chapterErrorText = nil }
                 return true
             } catch is CancellationError {
                 self.chapterStates[index] = .pending
                 return false
             } catch {
                 self.chapterStates[index] = .failed
+                if index == self.currentChapter {
+                    self.chapterErrorText = (error as? LocalizedError)?.errorDescription
+                        ?? error.localizedDescription
+                }
                 return false
             }
         }
@@ -526,6 +551,7 @@ final class ReaderViewModel: ObservableObject {
         currentChapter = targetChapter
         currentPage = min(max(page, 0), ranges.count - 1)
         if searchHighlight != nil { searchHighlight = nil }
+        chapterErrorText = nil
         contentUnavailable = false
         refreshCurrentPage()
         trimCaches(around: targetChapter)
@@ -585,6 +611,7 @@ final class ReaderViewModel: ObservableObject {
 
     /// 当前章排版失败时的重试入口（例如章节内容为空或分页异常）。
     func retryCurrentChapter() async {
+        chapterErrorText = nil
         chapterStates[currentChapter] = .pending
         pageRanges[currentChapter] = nil
         contents[currentChapter] = nil
@@ -653,16 +680,19 @@ final class ReaderViewModel: ObservableObject {
                                        pageIndex: currentPage,
                                        characterOffset: currentPageRange?.location ?? 0,
                                        scrollRatio: scrollRatio)
+        let chapterKey = document?.stableKey(forChapter: currentChapter)
         let overall = progress
         saveTask?.cancel()
         if immediate {
-            LibraryStore.saveProgress(location: location, progress: overall, in: book, context: context)
+            LibraryStore.saveProgress(location: location, progress: overall,
+                                      chapterKey: chapterKey, in: book, context: context)
             progress = overall
         } else {
             saveTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 guard !Task.isCancelled, let self else { return }
-                LibraryStore.saveProgress(location: location, progress: overall, in: self.book, context: context)
+                LibraryStore.saveProgress(location: location, progress: overall,
+                                          chapterKey: chapterKey, in: self.book, context: context)
                 self.progress = overall
             }
         }

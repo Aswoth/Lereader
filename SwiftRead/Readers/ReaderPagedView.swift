@@ -60,10 +60,13 @@ struct ReaderPagedView: View {
         VStack(spacing: 14) {
             Image(systemName: vm.currentChapterState == .failed ? "exclamationmark.triangle" : "text.book.closed")
                 .font(.system(size: 30, weight: .light))
-            Text(vm.currentChapterState == .failed ? "这一段没有可显示的正文" : "正在准备本章内容…")
+            Text(vm.chapterErrorText
+                 ?? (vm.currentChapterState == .failed ? "这一段没有可显示的正文" : "正在准备本章内容…"))
                 .font(.system(size: 14))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
             HStack(spacing: 10) {
-                Button("重新排版") {
+                Button(vm.document?.format == .remote ? "重新加载" : "重新排版") {
                     Task { await vm.retryCurrentChapter() }
                 }
                 .font(.system(size: 13, weight: .medium))

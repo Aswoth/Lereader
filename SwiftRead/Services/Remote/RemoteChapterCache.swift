@@ -1,0 +1,159 @@
+import Foundation
+import CryptoKit
+
+/// 远程章节正文的取数接口。
+///
+/// 抽成协议后，离线测试可以注入假实现，验证缓存键、并发合并、失败不落盘等行为，
+/// 不需要联网，也不需要真实书源。
+protocol RemoteChapterProviding {
+    func tableOfContents(link: RemoteBookLink) async throws -> RemoteBookDetail
+    func chapterText(_ chapter: RemoteChapter, link: RemoteBookLink) async throws -> String
+}
+
+/// 远程章节缓存的磁盘位置。
+///
+/// 单独抽出来是因为删书（同步）也要清缓存，而 `RemoteChapterCache` 是 actor，
+/// 不能在同步路径里 await。
+enum RemoteChapterCacheDisk {
+    static var root: URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let url = caches.appendingPathComponent("RemoteChapters", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    static func remove(link: RemoteBookLink) {
+        let folder = root.appendingPathComponent(RemoteChapterCache.bookFolder(link: link),
+                                                 isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+    }
+}
+
+/// 远程章节正文缓存。
+///
+/// - 键：书源 URL + 书籍 URL + 章节稳定 ID，三者缺一都可能让不同书源/同名书互相覆盖；
+/// - 内存 + 磁盘两级，磁盘 7 天过期；
+/// - 同一章的并发请求合并成一次；
+/// - 空正文与失败结果一律不落盘，避免把临时故障固化成「永久空白章节」。
+actor RemoteChapterCache {
+    private struct Entry {
+        let text: String
+        let date: Date
+    }
+
+    private let provider: RemoteChapterProviding
+    private let directory: URL
+    private let ttl: TimeInterval
+    private var memory: [String: Entry] = [:]
+    private var inflight: [String: Task<String, Error>] = [:]
+    private let memoryLimit = 40
+
+    init(provider: RemoteChapterProviding,
+         directory: URL? = nil,
+         ttl: TimeInterval = 7 * 24 * 3600) {
+        self.provider = provider
+        self.ttl = ttl
+        self.directory = directory ?? RemoteChapterCacheDisk.root
+        try? FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+    }
+
+    // MARK: - 目录
+
+    func tableOfContents(link: RemoteBookLink) async throws -> RemoteBookDetail {
+        try await provider.tableOfContents(link: link)
+    }
+
+    // MARK: - 正文
+
+    func text(for chapter: RemoteChapter, link: RemoteBookLink) async throws -> String {
+        let key = Self.cacheKey(chapter: chapter, link: link)
+        if let cached = memory[key], Date().timeIntervalSince(cached.date) < ttl {
+            return cached.text
+        }
+        let file = Self.fileURL(key: key, link: link, root: directory)
+        if let disk = Self.readCache(file, ttl: ttl) {
+            store(disk, for: key)
+            return disk
+        }
+        if let running = inflight[key] {
+            return try await running.value
+        }
+        let task = Task<String, Error> { [provider] in
+            let raw = try await provider.chapterText(chapter, link: link)
+            let text = RemoteChapterMapper.normalize(raw)
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw RemoteReadError.emptyChapter
+            }
+            return text
+        }
+        inflight[key] = task
+        defer { inflight[key] = nil }
+        let text = try await task.value
+        // 只在成功且非空时写缓存；失败/空正文不落盘。
+        store(text, for: key)
+        Self.writeCache(text, to: file)
+        return text
+    }
+
+    /// 删除某本书的全部章节缓存（书架删书时调用）。
+    func removeCache(link: RemoteBookLink) {
+        let folder = directory.appendingPathComponent(Self.bookFolder(link: link), isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        let prefix = "\(link.sourceURL)|\(link.bookURL)|"
+        memory = memory.filter { !$0.key.hasPrefix(prefix) }
+    }
+
+    /// 供测试观察内存命中情况。
+    func cachedText(for chapter: RemoteChapter, link: RemoteBookLink) -> String? {
+        memory[Self.cacheKey(chapter: chapter, link: link)]?.text
+    }
+
+    // MARK: - 键与磁盘
+
+    static func cacheKey(chapter: RemoteChapter, link: RemoteBookLink) -> String {
+        "\(link.sourceURL)|\(link.bookURL)|\(chapter.id)"
+    }
+
+    static func bookFolder(link: RemoteBookLink) -> String {
+        digest("\(link.sourceURL)|\(link.bookURL)")
+    }
+
+    static func fileURL(key: String, link: RemoteBookLink, root: URL) -> URL {
+        root.appendingPathComponent(bookFolder(link: link), isDirectory: true)
+            .appendingPathComponent(digest(key) + ".txt")
+    }
+
+    private static func digest(_ text: String) -> String {
+        let hash = SHA256.hash(data: Data(text.utf8))
+        return hash.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func store(_ text: String, for key: String) {
+        if memory.count >= memoryLimit {
+            // 简单淘汰：清掉最早写入的一批，避免无限增长。
+            let overflow = memory.count - memoryLimit + 1
+            for old in memory.sorted(by: { $0.value.date < $1.value.date }).prefix(overflow) {
+                memory.removeValue(forKey: old.key)
+            }
+        }
+        memory[key] = Entry(text: text, date: Date())
+    }
+
+    private static func readCache(_ url: URL, ttl: TimeInterval) -> String? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let modified = attributes[.modificationDate] as? Date,
+              Date().timeIntervalSince(modified) < ttl,
+              let text = try? String(contentsOf: url, encoding: .utf8),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        return text
+    }
+
+    private static func writeCache(_ text: String, to url: URL) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+}

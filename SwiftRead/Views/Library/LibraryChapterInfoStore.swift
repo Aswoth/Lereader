@@ -24,6 +24,12 @@ final class LibraryChapterInfoStore: ObservableObject {
         loading.insert(id)
         Task { @MainActor in
             defer { loading.remove(id) }
+            // 远程书籍的目录要联网（可能有上万章），书架滚动时绝不触发；
+            // 章数用上次打开阅读器时记录的 remoteChapterCount。
+            if book.isRemote {
+                failed.insert(id)
+                return
+            }
             // TXT 只读已落盘的索引，不在书架列表里触发大文件重新解析。
             if book.format == .txt {
                 guard let index = TXTIndexStore.load(bookID: id),

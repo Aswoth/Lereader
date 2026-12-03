@@ -1,0 +1,145 @@
+import Foundation
+
+/// 远程书籍的来源信息。
+///
+/// 存进书架 `Book` 后，即使书源列表刷新、书源 ID 变化，也能靠 `sourceURL` + `bookURL`
+/// 重新找回这本书；`requestSpec` 保留详情页的对象型请求（POST / 自定义 header）。
+struct RemoteBookLink: Codable, Hashable {
+    var sourceID: UUID
+    var sourceURL: String
+    var sourceName: String
+    var bookURL: String
+    var bookName: String
+    var author: String
+    var coverURL: String
+    var intro: String
+    /// `bookUrl` 规则返回 `{url, method, body}` 时保存，详情/目录/正文沿用同一份请求。
+    var requestSpec: LegadoRequestSpec?
+
+    init(sourceID: UUID,
+         sourceURL: String,
+         sourceName: String,
+         bookURL: String,
+         bookName: String,
+         author: String = "",
+         coverURL: String = "",
+         intro: String = "",
+         requestSpec: LegadoRequestSpec? = nil) {
+        self.sourceID = sourceID
+        self.sourceURL = sourceURL
+        self.sourceName = sourceName
+        self.bookURL = bookURL
+        self.bookName = bookName
+        self.author = author
+        self.coverURL = coverURL
+        self.intro = intro
+        self.requestSpec = requestSpec
+    }
+
+    init(book: RemoteBook, source: BookSource) {
+        self.init(sourceID: source.id,
+                  sourceURL: source.sourceURL,
+                  sourceName: source.name,
+                  bookURL: book.bookURL,
+                  bookName: book.name,
+                  author: book.author,
+                  coverURL: book.coverURL,
+                  intro: book.intro,
+                  requestSpec: book.requestSpec)
+    }
+
+    /// 回到 `BookSourceService` 需要的远程书籍模型。
+    var remoteBook: RemoteBook {
+        RemoteBook(sourceID: sourceID,
+                   name: bookName,
+                   author: author,
+                   kind: "",
+                   intro: intro,
+                   coverURL: coverURL,
+                   bookURL: bookURL,
+                   lastChapter: "",
+                   requestSpec: requestSpec)
+    }
+
+    static func decode(_ data: Data?) -> RemoteBookLink? {
+        guard let data else { return nil }
+        return try? JSONDecoder().decode(RemoteBookLink.self, from: data)
+    }
+
+    func encoded() -> Data? {
+        try? JSONEncoder().encode(self)
+    }
+
+    /// 书架去重键：同一书源下的同一本书只保留一条。
+    var shelfKey: String { "\(sourceURL)#\(bookURL)" }
+}
+
+/// 章节定位：目录刷新后优先按稳定 ID 找回上次读的那一章。
+///
+/// 远程章节的唯一标识不是 URL（松鹤所有章节共用一个 POST 地址），
+/// 而是 `RemoteChapter.id`（url + 章节名 + body）。章节数变化时，
+/// 旧索引可能指向别的章，必须先用 ID 找，找不到才退回索引。
+enum ChapterLocator {
+    /// 优先按稳定章节 ID 找回位置；旧章节已不在目录里时才退回索引。
+    static func index(preferredKey: String?,
+                      storedIndex: Int,
+                      chapterKeys: [String]) -> Int {
+        let count = chapterKeys.count
+        guard count > 0 else { return 0 }
+        if let key = preferredKey, !key.isEmpty,
+           let matched = chapterKeys.firstIndex(of: key) {
+            return matched
+        }
+        return min(max(storedIndex, 0), count - 1)
+    }
+}
+
+/// 远程目录 → 阅读器章节模型。
+///
+/// 阅读器只认 `[Chapter]`（Int 索引）与 `ChapterContent`；远程书源给的是带 URL / 请求体的
+/// `RemoteChapter`。这一层只做映射，不改变阅读器对章节的任何假设。
+enum RemoteChapterMapper {
+    static func chapters(from remote: [RemoteChapter]) -> [Chapter] {
+        remote.enumerated().map { offset, item in
+            Chapter(index: offset,
+                    title: item.name,
+                    level: 1,
+                    charCount: 0,
+                    isContinuation: false,
+                    href: item.url)
+        }
+    }
+
+    /// 远程正文清洗：统一换行、去掉残留的全角空格与首尾空白。
+    /// 不做「删广告行」这类判断——那属于 ContentQuality 的诊断与替换净化规则。
+    static func normalize(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{3000}", with: "  ")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+}
+
+/// 远程阅读的可区分错误：正文为空、正文质量不合格、书源缺失。
+enum RemoteReadError: LocalizedError {
+    case sourceMissing(String)
+    case emptyChapter
+    case lowQuality(score: Int, characters: Int)
+    case chapterMissing
+
+    var errorDescription: String? {
+        switch self {
+        case .sourceMissing(let name):
+            return "找不到书源「\(name)」，请在书源管理中确认它仍然存在并已启用。"
+        case .emptyChapter:
+            return "本章没有取到正文，可能是站点返回了空页面。"
+        case .lowQuality(let score, let characters):
+            return "本章只取到 \(characters) 字，质量 \(score) 分，疑似导航或广告页，已停止展示。"
+        case .chapterMissing:
+            return "目录中找不到这一章。"
+        }
+    }
+}

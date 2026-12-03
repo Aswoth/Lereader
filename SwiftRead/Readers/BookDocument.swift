@@ -15,9 +15,16 @@ protocol BookDocument: AnyObject {
     /// 设置正文净化转换器。传入 nil 表示恢复原始正文。
     /// 实现方需清空已解析章节缓存，保证从原始内容重新应用规则。
     func setTextPurifier(_ purifier: ((String) -> String)?)
+    /// 章节的稳定标识（远程书籍用；本地书可为 nil）。
+    /// 目录刷新后章节索引可能变化，恢复阅读位置要靠它。
+    func stableKey(forChapter index: Int) -> String?
+    /// 按稳定标识反查章节索引。
+    func chapterIndex(forStableKey key: String) -> Int?
 }
 
 extension BookDocument {
     func location(forHref href: String) -> (chapterIndex: Int, characterOffset: Int)? { nil }
     func setTextPurifier(_ purifier: ((String) -> String)?) {}
+    func stableKey(forChapter index: Int) -> String? { nil }
+    func chapterIndex(forStableKey key: String) -> Int? { nil }
 }

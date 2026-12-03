@@ -4,15 +4,20 @@ import SwiftData
 enum BookFormat: String, Codable, CaseIterable, Sendable {
     case txt
     case epub
+    /// 远程书源书籍：没有本地文件，正文按章节请求。
+    case remote
 
     var displayName: String {
         switch self {
         case .txt: return "TXT"
         case .epub: return "EPUB"
+        case .remote: return "在线"
         }
     }
 
     var fileExtension: String { rawValue }
+
+    var isLocalFile: Bool { self != .remote }
 
     static func detect(from url: URL) -> BookFormat? {
         switch url.pathExtension.lowercased() {
@@ -41,6 +46,11 @@ enum BookSortOrder: String, CaseIterable, Identifiable {
     }
 }
 
+enum BookOrigin: String, Codable, Sendable {
+    case local
+    case remote
+}
+
 @Model
 final class Book {
     @Attribute(.unique) var id: UUID
@@ -64,6 +74,14 @@ final class Book {
     var totalCharacterCount: Int
     var contentHash: String?
     var settingsData: Data?
+    /// 来源：local（TXT/EPUB）或 remote（书源）。旧数据没有该字段时按本地书处理。
+    var originRaw: String = BookOrigin.local.rawValue
+    /// 远程书籍的书源信息（JSON）。本地书为空。
+    var remoteLinkData: Data?
+    /// 上次阅读章节的稳定 ID（远程书籍用；本地书为空）。
+    var remoteChapterKey: String = ""
+    /// 最近一次成功加载的目录章数，供书架显示，不参与阅读逻辑。
+    var remoteChapterCount: Int = 0
 
     init(id: UUID = UUID(),
          title: String,
@@ -76,7 +94,8 @@ final class Book {
          identifier: String = "",
          language: String = "",
          totalCharacterCount: Int = 0,
-         contentHash: String? = nil) {
+         contentHash: String? = nil,
+         origin: BookOrigin = .local) {
         self.id = id
         self.title = title
         self.author = author
@@ -98,9 +117,19 @@ final class Book {
         self.totalCharacterCount = totalCharacterCount
         self.contentHash = contentHash
         self.settingsData = nil
+        self.originRaw = origin.rawValue
+        self.remoteLinkData = nil
+        self.remoteChapterKey = ""
+        self.remoteChapterCount = 0
     }
 
     var format: BookFormat { BookFormat(rawValue: formatRaw) ?? .txt }
+
+    var origin: BookOrigin { BookOrigin(rawValue: originRaw) ?? .local }
+
+    var isRemote: Bool { origin == .remote }
+
+    var remoteLink: RemoteBookLink? { RemoteBookLink.decode(remoteLinkData) }
 
     var displayAuthor: String { author.trimmingCharacters(in: .whitespaces).isEmpty ? "未知作者" : author }
 

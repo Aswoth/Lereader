@@ -7,7 +7,7 @@ import Foundation
 /// 阅读 3.0 允许在 URL 后追加一段 JSON 选项，例如：
 /// `https://a.com/s?q={{key}},{"method":"POST","body":"keyword={{key}}","charset":"gbk"}`
 /// 这里把这层语法拆出来，避免字符串截取。
-struct LegadoRequestSpec: Hashable {
+struct LegadoRequestSpec: Hashable, Codable {
     var url: String
     var method: String = "GET"
     var body: String?

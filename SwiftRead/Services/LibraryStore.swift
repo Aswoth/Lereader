@@ -82,9 +82,13 @@ enum LibraryStore {
 
     static func saveProgress(location: ReadingLocation,
                              progress: Double,
+                             chapterKey: String? = nil,
                              in book: Book,
                              context: ModelContext) {
         book.lastReadChapter = location.chapterIndex
+        if let chapterKey, !chapterKey.isEmpty {
+            book.remoteChapterKey = chapterKey
+        }
         book.lastReadPage = location.pageIndex
         book.lastReadCharOffset = location.characterOffset
         book.totalProgress = min(max(progress, 0), 1)
