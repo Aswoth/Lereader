@@ -28,6 +28,7 @@ enum RootTab: String, CaseIterable, Identifiable {
 struct RootTabView: View {
     @EnvironmentObject private var appSettings: AppSettings
     @State private var selection: RootTab = .library
+    @StateObject private var openCenter = ExternalOpenCenter.shared
 
     private var preferredScheme: ColorScheme? {
         switch appSettings.appAppearanceMode {
@@ -51,7 +52,17 @@ struct RootTabView: View {
                 .tabItem { Label(RootTab.settings.title, systemImage: RootTab.settings.symbolName) }
                 .tag(RootTab.settings)
         }
+        .environmentObject(openCenter)
         .tint(Color(hex: appSettings.appAccentHex))
         .preferredColorScheme(preferredScheme)
+        // 系统「打开方式」/ 分享到本 App：先切回书架，再交给书架页统一的导入服务。
+        .onOpenURL { url in
+            openCenter.enqueue(url)
+            selection = .library
+        }
+        // 冷启动时系统可能在视图出现前就投递了 URL，这里兜底触发一次。
+        .task {
+            if !openCenter.pending.isEmpty { selection = .library }
+        }
     }
 }

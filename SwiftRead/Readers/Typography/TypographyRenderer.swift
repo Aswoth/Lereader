@@ -3,51 +3,51 @@ import UIKit
 import SwiftUI
 
 enum FontProvider {
+    /// 把设置里的字重值（-0.4 … 0.8）换算成 UIFont.Weight。
+    /// 正文粗体（`bold`）在此基础上再抬高，避免「设置粗体但标题才是粗体」的问题。
+    static func weight(for settings: ReadingSettings, bold: Bool = false) -> UIFont.Weight {
+        let value = CGFloat(settings.fontWeight) + (bold ? 0.28 : 0)
+        return UIFont.Weight(rawValue: min(max(value, -0.4), 0.9))
+    }
+
     static func font(settings: ReadingSettings, size: CGFloat, bold: Bool = false, italic: Bool = false) -> UIFont {
-        let weightValue = CGFloat(settings.fontWeight) + (bold ? 0.28 : 0)
-        let weight = UIFont.Weight(rawValue: min(max(weightValue, -0.4), 0.9))
+        let weight = weight(for: settings, bold: bold)
         var result: UIFont
 
         switch settings.fontID {
         case .system:
             result = .systemFont(ofSize: size, weight: weight)
         case .custom:
-            result = UIFont(name: settings.customFontPostScriptName ?? "", size: size)
-                ?? .systemFont(ofSize: size, weight: weight)
+            result = customFace(postScriptName: settings.customFontPostScriptName,
+                                size: size,
+                                weight: weight)
         default:
             result = familyFont(candidates: settings.fontID.familyCandidates, size: size, weight: weight)
                 ?? .systemFont(ofSize: size, weight: weight)
         }
 
-        var traits: UIFontDescriptor.SymbolicTraits = []
-        if bold { traits.insert(.traitBold) }
-        if italic { traits.insert(.traitItalic) }
-        if !traits.isEmpty,
-           let descriptor = result.fontDescriptor.withSymbolicTraits(traits) {
+        if italic,
+           let descriptor = result.fontDescriptor.withSymbolicTraits(.traitItalic) {
             let adjusted = UIFont(descriptor: descriptor, size: size)
-            if adjusted.familyName != result.familyName || bold {
+            if adjusted.familyName == result.familyName {
                 result = adjusted
-            }
-        }
-        // 自定义字体文件通常只有单字重，尝试按字重匹配；回退到系统字体时保持原字体。
-        if settings.fontID == .custom {
-            let descriptor = result.fontDescriptor.addingAttributes([
-                .traits: [UIFontDescriptor.TraitKey.weight: weight]
-            ])
-            let weighted = UIFont(descriptor: descriptor, size: size)
-            if weighted.familyName == result.familyName {
-                result = weighted
             }
         }
         return result
     }
 
     static func font(settings: ReadingSettings, size: CGFloat, weight: UIFont.Weight) -> UIFont {
-        let base = font(settings: settings, size: size)
-        let descriptor = base.fontDescriptor.addingAttributes([
-            .traits: [UIFontDescriptor.TraitKey.weight: weight]
-        ])
-        return UIFont(descriptor: descriptor, size: size)
+        switch settings.fontID {
+        case .custom:
+            return customFace(postScriptName: settings.customFontPostScriptName, size: size, weight: weight)
+        default:
+            let base = font(settings: settings, size: size)
+            let descriptor = base.fontDescriptor.addingAttributes([
+                .traits: [UIFontDescriptor.TraitKey.weight: weight]
+            ])
+            let weighted = UIFont(descriptor: descriptor, size: size)
+            return weighted.familyName == base.familyName ? weighted : base
+        }
     }
 
     /// 标题等独立字体选择：与正文字体完全解耦，缺失时回退系统字体。
@@ -55,22 +55,64 @@ enum FontProvider {
                      customFontPostScriptName: String?,
                      size: CGFloat,
                      weight: UIFont.Weight) -> UIFont {
-        var result: UIFont
         switch fontID {
         case .system:
-            result = .systemFont(ofSize: size, weight: weight)
+            return .systemFont(ofSize: size, weight: weight)
         case .custom:
-            result = UIFont(name: customFontPostScriptName ?? "", size: size)
-                ?? .systemFont(ofSize: size, weight: weight)
+            return customFace(postScriptName: customFontPostScriptName, size: size, weight: weight)
         default:
-            result = familyFont(candidates: fontID.familyCandidates, size: size, weight: weight)
+            let base = familyFont(candidates: fontID.familyCandidates, size: size, weight: weight)
                 ?? .systemFont(ofSize: size, weight: weight)
+            let descriptor = base.fontDescriptor.addingAttributes([
+                .traits: [UIFontDescriptor.TraitKey.weight: weight]
+            ])
+            let weighted = UIFont(descriptor: descriptor, size: size)
+            return weighted.familyName == base.familyName ? weighted : base
         }
-        let descriptor = result.fontDescriptor.addingAttributes([
-            .traits: [UIFontDescriptor.TraitKey.weight: weight]
-        ])
-        let weighted = UIFont(descriptor: descriptor, size: size)
-        return weighted.familyName == result.familyName ? weighted : result
+    }
+
+    /// 自定义字体按字重挑选同族字面（Thin/Light/Regular/Medium/Bold…）。
+    /// 单字重字体保持原字体并允许系统做合成加粗，绝不悄悄替换成系统默认字体。
+    static func customFace(postScriptName: String?,
+                           size: CGFloat,
+                           weight: UIFont.Weight) -> UIFont {
+        guard let name = postScriptName, !name.isEmpty, let base = UIFont(name: name, size: size) else {
+            // 字体文件缺失（被删除或注册失败）时才回退系统字体。
+            return .systemFont(ofSize: size, weight: weight)
+        }
+        let family = base.familyName
+        let faces = UIFont.fontNames(forFamilyName: family)
+        guard faces.count > 1 else { return base }
+        if let face = faceName(in: faces, weight: weight), let font = UIFont(name: face, size: size) {
+            return font
+        }
+        return base
+    }
+
+    private static func faceName(in faces: [String], weight: UIFont.Weight) -> String? {
+        let lowered = faces.map { ($0, $0.lowercased()) }
+        func pick(_ keywords: [String]) -> String? {
+            for keyword in keywords {
+                if let match = lowered.first(where: { $0.1.contains(keyword) }) { return match.0 }
+            }
+            return nil
+        }
+        switch weight {
+        case let w where w >= .heavy:
+            return pick(["black", "heavy", "extrabold", "ultrabold", "bold"])
+        case let w where w >= .bold:
+            return pick(["bold", "semibold", "demibold", "medium"])
+        case let w where w >= .semibold:
+            return pick(["semibold", "demibold", "medium", "bold"])
+        case let w where w >= .medium:
+            return pick(["medium", "semibold", "regular", "book"])
+        case let w where w <= .ultraLight:
+            return pick(["ultralight", "extralight", "thin", "light", "regular"])
+        case let w where w <= .light:
+            return pick(["light", "regular", "book"])
+        default:
+            return pick(["regular", "book", "roman", "medium"])
+        }
     }
 
     private static func familyFont(candidates: [String], size: CGFloat, weight: UIFont.Weight) -> UIFont? {

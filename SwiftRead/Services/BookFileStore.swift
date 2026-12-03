@@ -39,23 +39,24 @@ enum BookFileStore {
             try? FileManager.default.removeItem(at: cover)
         }
         TXTIndexStore.remove(bookID: book.id)
+        ChapterLayoutStore.remove(bookID: book.id)
     }
 }
 
 @MainActor
 enum BookDocumentFactory {
-    static func makeDocument(for book: Book) throws -> BookDocument {
+    static func makeDocument(for book: Book) async throws -> BookDocument {
         let url = BookFileStore.storedURL(for: book)
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw BookDocumentError.fileNotFound
         }
         switch book.format {
         case .txt:
-            return try TXTDocument.open(bookID: book.id,
-                                        url: url,
-                                        title: book.title,
-                                        author: book.author,
-                                        cachedIndex: TXTIndexStore.load(bookID: book.id))
+            return try await TXTDocument.open(bookID: book.id,
+                                              url: url,
+                                              title: book.title,
+                                              author: book.author,
+                                              cachedIndex: TXTIndexStore.load(bookID: book.id))
         case .epub:
             return try EPUBDocument(bookID: book.id,
                                     url: url,

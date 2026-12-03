@@ -611,8 +611,7 @@ struct ReaderContainerView: View {
                           trailing: max(insets.right, fallback.trailing))
     }
 
-    private func updateBrightness() {
-        guard vm.settings.brightnessFollowTheme || appSettings.dimBrightnessInDarkTheme else {
+    private func updateBrightness() {        guard vm.settings.brightnessFollowTheme || appSettings.dimBrightnessInDarkTheme else {
             if let originalBrightness { UIScreen.main.brightness = originalBrightness }
             return
         }

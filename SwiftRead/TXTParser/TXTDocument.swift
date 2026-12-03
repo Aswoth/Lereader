@@ -14,6 +14,12 @@ final class TXTDocument: BookDocument {
     private let data: Data
     private var contentCache: [String: ChapterContent] = [:]
     private var textPurifier: ((String) -> String)?
+    /// 章节目录索引，命中后直接取记录，避免每次线性查找。
+    private lazy var recordLookup: [Int: TXTChapterRecord] = {
+        var map: [Int: TXTChapterRecord] = [:]
+        for (offset, record) in index.chapters.enumerated() { map[offset] = record }
+        return map
+    }()
 
     func setTextPurifier(_ purifier: ((String) -> String)?) {
         textPurifier = purifier
@@ -40,45 +46,49 @@ final class TXTDocument: BookDocument {
         }
     }
 
+    /// 打开 TXT：索引缺失、版本过期或目录规则变化时在后台重建，避免主线程扫描大文件。
     static func open(bookID: UUID,
                      url: URL,
                      title: String,
                      author: String,
-                     cachedIndex: TXTIndex?) throws -> TXTDocument {
+                     cachedIndex: TXTIndex?) async throws -> TXTDocument {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
             throw BookDocumentError.fileNotFound
         }
+        let ruleVersion = DirectoryRuleStore.shared.versionToken
+        let matcher = HeadingMatcher.current()
         let index: TXTIndex
         if let cachedIndex,
            cachedIndex.byteLength == data.count,
            cachedIndex.version == TXTIndexer.indexVersion,
-           cachedIndex.ruleVersion == DirectoryRuleStore.shared.versionToken {
+           !cachedIndex.chapters.isEmpty,
+           cachedIndex.ruleVersion == ruleVersion {
             index = cachedIndex
         } else {
-            index = try TXTIndexer.index(data: data)
+            index = try await Task.detached(priority: .userInitiated) {
+                try TXTIndexer.index(data: data, matcher: matcher, ruleVersion: ruleVersion)
+            }.value
             TXTIndexStore.save(index, bookID: bookID)
         }
         return TXTDocument(bookID: bookID, title: title, author: author, data: data, index: index)
     }
 
     func content(of chapterIndex: Int, includeChapterTitle: Bool) async throws -> ChapterContent {
-        guard chapterIndex >= 0, chapterIndex < index.chapters.count else {
+        guard let record = recordLookup[chapterIndex] else {
             throw BookDocumentError.corruptedFile("章节不存在")
         }
         let key = "\(chapterIndex)-\(includeChapterTitle ? 1 : 0)"
         if let cached = contentCache[key] { return cached }
 
-        let record = index.chapters[chapterIndex]
-        let start = max(0, min(record.byteStart, data.count))
-        let end = max(start, min(record.byteEnd, data.count))
-        guard start < end,
-              let decoded = TextEncodingDetector.decode(data.subdata(in: start..<end),
-                                                         index.encoding,
-                                                         trimmingTail: true) else {
+        guard var text = Self.decode(data: data,
+                                     start: record.byteStart,
+                                     end: record.byteEnd,
+                                     encoding: index.encoding,
+                                     unit: (index.encoding == .utf16LittleEndian || index.encoding == .utf16BigEndian) ? 2 : 1) else {
             throw BookDocumentError.unsupportedEncoding
         }
 
-        var text = decoded
+        text = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
@@ -105,19 +115,26 @@ final class TXTDocument: BookDocument {
             builder.addParagraph([SemanticRun(text: trimmed)], role: .body)
         }
 
-        let result = builder.build()
-        var attributed = result.attributed
-        if includeChapterTitle {
+        var result = builder.build()
+        if includeChapterTitle, !result.attributed.string.trimmed.isEmpty {
             // 标记阅读器生成的章节标题组件，供标题样式设置使用。
-            let marked = NSMutableAttributedString(attributedString: attributed)
+            let marked = NSMutableAttributedString(attributedString: result.attributed)
             if ChapterHeaderMarker.markExistingHeader(in: marked) {
-                attributed = marked
+                result = (marked, result.anchors)
             }
         }
+        let hasBody: Bool = {
+            let plain = result.attributed.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            if plain.isEmpty { return false }
+            // 只有标题行也算「无正文」，交由阅读器跳过，避免出现空白章节。
+            return plain != record.title.trimmed
+        }()
+        guard hasBody else { throw BookDocumentError.emptyChapter }
+
         let content = ChapterContent(chapterIndex: chapterIndex,
                                      title: record.title,
-                                     attributed: attributed,
-                                     plainText: attributed.string,
+                                     attributed: result.attributed,
+                                     plainText: result.attributed.string,
                                      anchors: result.anchors)
         if contentCache.count > 24 { contentCache.removeAll() }
         contentCache[key] = content
@@ -169,6 +186,37 @@ final class TXTDocument: BookDocument {
         if start > 0 { snippet = "…" + snippet }
         if end < text.length { snippet += "…" }
         return snippet
+    }
+
+    /// 容错解码：切分点可能落在多字节字符中间（超长行分段），前后各让出少量字节直到可解码。
+    nonisolated static func decode(data: Data,
+                                   start: Int,
+                                   end: Int,
+                                   encoding: String.Encoding,
+                                   unit: Int) -> String? {
+        let lower = max(0, min(start, data.count))
+        let upper = max(lower, min(end, data.count))
+        guard upper > lower else { return nil }
+        let maxNudge = 6
+        for head in 0...maxNudge {
+            let adjustedStart = min(lower + head * unit, upper)
+            for tail in 0...maxNudge {
+                let adjustedEnd = max(adjustedStart, upper - tail * unit)
+                guard adjustedEnd > adjustedStart else { continue }
+                if let text = String(data: data[adjustedStart..<adjustedEnd], encoding: encoding) {
+                    return text
+                }
+            }
+        }
+        // 末尾字节不完整时逐字节回退一次。
+        for tail in 1...16 {
+            let adjustedEnd = upper - tail
+            guard adjustedEnd > lower else { break }
+            if let text = String(data: data[lower..<adjustedEnd], encoding: encoding) {
+                return text
+            }
+        }
+        return nil
     }
 }
 

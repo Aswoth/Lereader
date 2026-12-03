@@ -4,6 +4,16 @@ import SwiftData
 import UIKit
 import Combine
 
+/// 单章排版状态。`completed` 只在分页结果成功落盘后设置，
+/// 因此 App 崩溃或退出后，未完成的章节下次打开会自动重新排版。
+enum ChapterLayoutState: String {
+    case pending
+    case parsing
+    case layingOut
+    case completed
+    case failed
+}
+
 struct PageSnapshot: Identifiable {
     let chapterIndex: Int
     let chapterCount: Int
@@ -56,6 +66,10 @@ final class ReaderViewModel: ObservableObject {
     @Published private(set) var purificationEnabled: Bool
     /// 阅读设置面板的统一数据适配层（与设置 Tab 共用同一模型）。
     private(set) var settingsModel: ReaderSettingsModel?
+    /// 每章排版状态，供 UI 展示与失败重试。
+    @Published private(set) var chapterStates: [Int: ChapterLayoutState] = [:]
+    /// 当前章节确实没有可显示的正文（解码失败或整章只有标题）。
+    @Published private(set) var contentUnavailable = false
 
     private(set) var document: BookDocument?
     private var context: ModelContext?
@@ -67,6 +81,8 @@ final class ReaderViewModel: ObservableObject {
     private var contents: [Int: ChapterContent] = [:]
     private var styledContents: [Int: NSAttributedString] = [:]
     private var pageRanges: [Int: [NSRange]] = [:]
+    private var layoutStoreChapters: [Int: [NSRange]] = [:]
+    private var layoutStoreSignature = ""
     private var currentPageRange: NSRange?
     private var pendingAnchor: Int?
     private var availableSize: CGSize = .zero
@@ -74,6 +90,9 @@ final class ReaderViewModel: ObservableObject {
     private var neighborTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var chapterTasks: [Int: Task<Bool, Never>] = [:]
+    /// 排版代次：跳章/重排会自增，旧的后台排版结果不会覆盖新的阅读位置。
+    private var layoutGeneration = 0
     private var hasLoaded = false
     private var sessionStart = Date()
     private var savedTime: TimeInterval = 0
@@ -120,6 +139,11 @@ final class ReaderViewModel: ObservableObject {
         return "第 \(currentPage + 1) / \(chapterPageCount) 页"
     }
 
+    /// 当前章的排版状态（未请求过的章节视为 pending）。
+    var currentChapterState: ChapterLayoutState {
+        chapterStates[currentChapter] ?? .pending
+    }
+
     // MARK: - 生命周期
 
     func attach(context: ModelContext, themeManager: ThemeManager, appSettings: AppSettings) {
@@ -160,9 +184,12 @@ final class ReaderViewModel: ObservableObject {
         hasLoaded = true
         isLoading = true
         do {
-            let document = try BookDocumentFactory.makeDocument(for: book)
+            let document = try await BookDocumentFactory.makeDocument(for: book)
             self.document = document
             refreshPurificationRules(force: true)
+            guard !document.chapters.isEmpty else {
+                throw BookDocumentError.corruptedFile("没有解析到可阅读的章节")
+            }
             chapters = document.chapters
             if let initialChapter {
                 currentChapter = min(max(initialChapter, 0), max(chapters.count - 1, 0))
@@ -172,7 +199,7 @@ final class ReaderViewModel: ObservableObject {
             if let initialOffset {
                 pendingAnchor = max(0, initialOffset)
             } else if book.lastReadCharOffset > 0 {
-                pendingAnchor = book.lastReadCharOffset
+                pendingAnchor = max(0, book.lastReadCharOffset)
             }
             loadAnnotations()
             sessionStart = Date()
@@ -191,6 +218,8 @@ final class ReaderViewModel: ObservableObject {
         neighborTask?.cancel()
         saveTask?.cancel()
         settingsCancellable?.cancel()
+        for task in chapterTasks.values { task.cancel() }
+        chapterTasks.removeAll()
         persistReadingTime()
         saveProgress(immediate: true)
     }
@@ -215,7 +244,9 @@ final class ReaderViewModel: ObservableObject {
         pageSize = size
         invalidatePagination(clearContent: true)
         guard document != nil else { return }
-        Task { await relayout(anchor: anchor, chapter: currentChapter) }
+        // 记录本次排版的代次：期间用户跳章则丢弃这次结果。
+        let generation = layoutGeneration
+        Task { await relayout(anchor: anchor, chapter: currentChapter, generation: generation) }
     }
 
     private func computePageSize(available: CGSize) -> CGSize {
@@ -226,17 +257,64 @@ final class ReaderViewModel: ObservableObject {
         return CGSize(width: width, height: height)
     }
 
+    /// 分页缓存键：排版参数 + 屏幕尺寸 + 净化规则 + 索引版本。
+    /// 任何一项变化都会命中新的缓存文件，不会把旧分页套用到新字体上。
+    private var layoutCacheSignature: String {
+        [
+            settings.layoutSignature,
+            "\(Int(pageSize.width))x\(Int(pageSize.height))",
+            purificationVersion,
+            settings.showChapterTitle ? "t1" : "t0",
+            "idx\(TXTIndexer.indexVersion)"
+        ].joined(separator: "|")
+    }
+
     private func invalidatePagination(clearContent: Bool) {
+        layoutGeneration &+= 1
         pageRanges.removeAll()
         styledContents.removeAll()
+        layoutStoreChapters.removeAll()
+        layoutStoreSignature = ""
+        chapterStates.removeAll()
         if clearContent { contents.removeAll() }
     }
 
-    private func relayout(anchor: Int?, chapter: Int) async {
+    private func ensureLayoutStoreLoaded() {
+        let signature = layoutCacheSignature
+        guard signature != layoutStoreSignature else { return }
+        layoutStoreSignature = signature
+        layoutStoreChapters = ChapterLayoutStore.chapters(bookID: book.id, signature: signature)
+    }
+
+    private func relayout(anchor: Int?,
+                          chapter: Int,
+                          generation: Int? = nil) async {
         guard document != nil, pageSize.width > 1 else { return }
-        let targetChapter = min(max(chapter, 0), max(chapters.count - 1, 0))
-        guard await ensureChapter(targetChapter) else { return }
-        guard let ranges = pageRanges(for: targetChapter), !ranges.isEmpty else { return }
+        let generation = generation ?? layoutGeneration
+        let count = max(chapters.count, 1)
+        var targetChapter = min(max(chapter, 0), count - 1)
+
+        // 逐章按需排版：只处理当前章节；空章节自动向后跳过，避免停在空白页。
+        var prepared = await prepareChapter(targetChapter)
+        var skips = 0
+        while !prepared, skips < 2, targetChapter + 1 < chapters.count {
+            targetChapter += 1
+            skips += 1
+            prepared = await prepareChapter(targetChapter)
+        }
+
+        // 排版期间用户已经跳章或设置发生变化：丢弃这次结果，避免覆盖新位置。
+        guard generation == layoutGeneration else { return }
+
+        guard prepared, let ranges = pageRangesForPrepared(targetChapter), !ranges.isEmpty else {
+            contentUnavailable = true
+            currentSnapshot = nil
+            nextSnapshot = nil
+            previousSnapshot = nil
+            chapterPageCount = 0
+            return
+        }
+        contentUnavailable = false
 
         var pageIndex = 0
         if let anchor {
@@ -256,41 +334,101 @@ final class ReaderViewModel: ObservableObject {
         prefetchNeighbors()
     }
 
-    private func ensureChapter(_ index: Int) async -> Bool {
+    /// 渲染并分页指定章节（同一章不会重复执行）。
+    @discardableResult
+    private func prepareChapter(_ index: Int) async -> Bool {
         guard let document, index >= 0, index < max(chapters.count, 1) else { return false }
-        if contents[index] != nil, styledContents[index] != nil { return true }
-        do {
-            let content = try await document.content(of: index, includeChapterTitle: settings.showChapterTitle)
-            contents[index] = content
-            styledContents[index] = TypographyRenderer(settings: settings,
-                                                       contentWidth: pageSize.width,
-                                                       contentHeight: pageSize.height).styled(content.attributed)
+        ensureLayoutStoreLoaded()
+
+        if contents[index] != nil,
+           styledContents[index] != nil,
+           pageRangesForPrepared(index) != nil {
+            chapterStates[index] = .completed
             return true
-        } catch {
-            if !Task.isCancelled {
-                errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
-            return false
         }
+        if let existing = chapterTasks[index] {
+            return await existing.value
+        }
+
+        chapterStates[index] = .layingOut
+        let task = Task { [weak self] () -> Bool in
+            guard let self, let document = self.document else { return false }
+            do {
+                let content = try await document.content(of: index,
+                                                         includeChapterTitle: self.settings.showChapterTitle)
+                self.contents[index] = content
+                let styled = TypographyRenderer(settings: self.settings,
+                                                contentWidth: self.pageSize.width,
+                                                contentHeight: self.pageSize.height).styled(content.attributed)
+                self.styledContents[index] = styled
+                // 已有同排版指纹的落盘结果时直接复用，避免重复分页。
+                if let stored = self.pageRangesForPrepared(index), !stored.isEmpty {
+                    self.chapterStates[index] = .completed
+                    return true
+                }
+                let ranges = Paginator.pageRanges(for: styled, pageSize: self.pageSize)
+                guard !ranges.isEmpty else { throw BookDocumentError.emptyChapter }
+                self.pageRanges[index] = ranges
+                // 落盘成功后才算 completed；失败则下次打开自动重排。
+                let saved = ChapterLayoutStore.save(bookID: self.book.id,
+                                                    signature: self.layoutCacheSignature,
+                                                    chapter: index,
+                                                    ranges: ranges)
+                self.chapterStates[index] = saved ? .completed : .failed
+                return true
+            } catch is CancellationError {
+                self.chapterStates[index] = .pending
+                return false
+            } catch {
+                self.chapterStates[index] = .failed
+                return false
+            }
+        }
+        chapterTasks[index] = task
+        let result = await task.value
+        chapterTasks[index] = nil
+        return result
     }
 
-    private func pageRanges(for chapter: Int) -> [NSRange]? {
+    private func pageRangesForPrepared(_ chapter: Int) -> [NSRange]? {
         if let cached = pageRanges[chapter] { return cached }
-        guard pageSize.width > 1, let styled = styledContents[chapter] else { return nil }
-        let ranges = Paginator.pageRanges(for: styled, pageSize: pageSize)
-        guard !ranges.isEmpty else { return nil }
-        pageRanges[chapter] = ranges
-        return ranges
+        ensureLayoutStoreLoaded()
+        guard let stored = layoutStoreChapters[chapter], !stored.isEmpty else { return nil }
+        // 校验缓存与新内容长度一致，防止净化规则变化后错位。
+        if let styled = styledContents[chapter], let last = stored.last, NSMaxRange(last) > styled.length {
+            return nil
+        }
+        pageRanges[chapter] = stored
+        chapterStates[chapter] = .completed
+        return stored
+    }
+
+    /// 兼容旧调用点：取当前排版参数下的分页范围。
+    private func pageRanges(for chapter: Int) -> [NSRange]? {
+        pageRangesForPrepared(chapter)
+    }
+
+    /// 限制内存中保留的章节数量，避免连续翻页无限累积。
+    private func trimCaches(around chapter: Int) {
+        let keep = Set((chapter - 2)...(chapter + 2))
+        contents = contents.filter { keep.contains($0.key) }
+        styledContents = styledContents.filter { keep.contains($0.key) }
+        pageRanges = pageRanges.filter { keep.contains($0.key) }
+        chapterStates = chapterStates.filter { keep.contains($0.key) || $0.value != .completed }
     }
 
     // MARK: - 页面构建
 
     private func refreshCurrentPage() {
         guard let ranges = pageRanges(for: currentChapter), !ranges.isEmpty else {
-            currentSnapshot = nil
-            chapterPageCount = 0
+            // 正在准备或排版失败：保留上一页内容，避免闪成空白页。
+            if currentSnapshot == nil {
+                chapterPageCount = 0
+                contentUnavailable = true
+            }
             return
         }
+        contentUnavailable = false
         currentPage = min(max(currentPage, 0), ranges.count - 1)
         chapterPageCount = ranges.count
         currentPageRange = ranges[currentPage]
@@ -345,7 +483,7 @@ final class ReaderViewModel: ObservableObject {
             if currentPage > 0 {
                 await jumpTo(chapter: currentChapter, page: currentPage - 1)
             } else if currentChapter > 0 {
-                guard await ensureChapter(currentChapter - 1) else { return }
+                guard await prepareChapter(currentChapter - 1) else { return }
                 let count = pageRanges(for: currentChapter - 1)?.count ?? 1
                 await jumpTo(chapter: currentChapter - 1, page: max(0, count - 1))
             }
@@ -354,26 +492,48 @@ final class ReaderViewModel: ObservableObject {
 
     func jumpTo(chapter: Int, page: Int) async {
         let targetChapter = min(max(chapter, 0), max(chapters.count - 1, 0))
-        guard await ensureChapter(targetChapter) else { return }
-        guard let ranges = pageRanges(for: targetChapter), !ranges.isEmpty else { return }
+        layoutGeneration &+= 1
+        let generation = layoutGeneration
+        guard await prepareChapter(targetChapter) else {
+            showToast("这一段暂时无法显示")
+            return
+        }
+        guard generation == layoutGeneration else { return }
+        guard let ranges = pageRanges(for: targetChapter), !ranges.isEmpty else {
+            showToast("这一段暂时无法显示")
+            return
+        }
         currentChapter = targetChapter
         currentPage = min(max(page, 0), ranges.count - 1)
         if searchHighlight != nil { searchHighlight = nil }
+        contentUnavailable = false
         refreshCurrentPage()
+        trimCaches(around: targetChapter)
         saveProgress(immediate: false)
         prefetchNeighbors()
     }
 
     func jumpToLocation(chapter: Int, characterOffset: Int) async {
         let targetChapter = min(max(chapter, 0), max(chapters.count - 1, 0))
-        guard await ensureChapter(targetChapter) else { return }
-        guard let ranges = pageRanges(for: targetChapter), !ranges.isEmpty else { return }
+        layoutGeneration &+= 1
+        let generation = layoutGeneration
+        guard await prepareChapter(targetChapter) else {
+            showToast("这一段暂时无法显示")
+            return
+        }
+        guard generation == layoutGeneration else { return }
+        guard let ranges = pageRanges(for: targetChapter), !ranges.isEmpty else {
+            showToast("这一段暂时无法显示")
+            return
+        }
         let index = ranges.firstIndex(where: { NSLocationInRange(characterOffset, $0) })
             ?? ranges.firstIndex(where: { $0.location >= characterOffset })
             ?? (ranges.count - 1)
         currentChapter = targetChapter
         currentPage = min(max(index, 0), ranges.count - 1)
+        contentUnavailable = false
         refreshCurrentPage()
+        trimCaches(around: targetChapter)
         saveProgress(immediate: false)
         prefetchNeighbors()
     }
@@ -403,6 +563,28 @@ final class ReaderViewModel: ObservableObject {
         await jumpToLocation(chapter: result.chapterIndex, characterOffset: result.location)
     }
 
+    /// 当前章排版失败时的重试入口（例如章节内容为空或分页异常）。
+    func retryCurrentChapter() async {
+        chapterStates[currentChapter] = .pending
+        pageRanges[currentChapter] = nil
+        contents[currentChapter] = nil
+        styledContents[currentChapter] = nil
+        await relayout(anchor: nil, chapter: currentChapter)
+    }
+
+    /// 手势开始翻页前确保相邻页已准备好。
+    func prepareAdjacent(forward: Bool) async {
+        if forward {
+            if currentPage + 1 < chapterPageCount { return }
+            guard currentChapter + 1 < chapters.count else { return }
+            _ = await prepareChapter(currentChapter + 1)
+        } else {
+            if currentPage > 0 { return }
+            guard currentChapter > 0 else { return }
+            _ = await prepareChapter(currentChapter - 1)
+        }
+    }
+
     private func prefetchNeighbors() {
         neighborTask?.cancel()
         neighborTask = Task { [weak self] in
@@ -416,7 +598,7 @@ final class ReaderViewModel: ObservableObject {
         if let ranges = pageRanges(for: currentChapter), currentPage + 1 < ranges.count {
             nextSnapshot = makeSnapshot(chapter: currentChapter, page: currentPage + 1, ranges: ranges)
         } else if currentChapter + 1 < chapters.count {
-            if await ensureChapter(currentChapter + 1),
+            if await prepareChapter(currentChapter + 1),
                let ranges = pageRanges(for: currentChapter + 1), !ranges.isEmpty {
                 nextSnapshot = makeSnapshot(chapter: currentChapter + 1, page: 0, ranges: ranges)
             } else {
@@ -432,7 +614,7 @@ final class ReaderViewModel: ObservableObject {
         if currentPage > 0, let ranges = pageRanges(for: currentChapter) {
             previousSnapshot = makeSnapshot(chapter: currentChapter, page: currentPage - 1, ranges: ranges)
         } else if currentChapter > 0 {
-            if await ensureChapter(currentChapter - 1),
+            if await prepareChapter(currentChapter - 1),
                let ranges = pageRanges(for: currentChapter - 1), !ranges.isEmpty {
                 previousSnapshot = makeSnapshot(chapter: currentChapter - 1, page: ranges.count - 1, ranges: ranges)
             } else {
@@ -440,13 +622,6 @@ final class ReaderViewModel: ObservableObject {
             }
         } else {
             previousSnapshot = nil
-        }
-
-        if Task.isCancelled { return }
-
-        // 进一步预取下一章，保证快速连续翻页
-        if currentChapter + 2 < chapters.count {
-            _ = await ensureChapter(currentChapter + 1)
         }
     }
 
@@ -526,7 +701,7 @@ final class ReaderViewModel: ObservableObject {
 
     /// 滚动模式：返回当前章节带主题颜色的富文本与起始字符偏移。
     func loadScrollChapter() async -> (content: NSAttributedString, offset: Int)? {
-        guard await ensureChapter(currentChapter), let styled = styledContents[currentChapter] else { return nil }
+        guard await prepareChapter(currentChapter), let styled = styledContents[currentChapter] else { return nil }
         let mutable = NSMutableAttributedString(attributedString: styled)
         PageComposer.applyColors(mutable, theme: theme)
         let offset = pendingAnchor ?? book.lastReadCharOffset
@@ -566,7 +741,8 @@ final class ReaderViewModel: ObservableObject {
         layoutSignature = ""
         pendingAnchor = anchor
         if settings.readingMode == .paged, availableSize.width > 1 {
-            Task { await relayout(anchor: anchor, chapter: currentChapter) }
+            let generation = layoutGeneration
+            Task { await relayout(anchor: anchor, chapter: currentChapter, generation: generation) }
         }
     }
 
@@ -578,7 +754,8 @@ final class ReaderViewModel: ObservableObject {
         layoutSignature = ""
         pendingAnchor = anchor
         guard settings.readingMode == .paged, availableSize.width > 1 else { return }
-        Task { await relayout(anchor: anchor, chapter: currentChapter) }
+        let generation = layoutGeneration
+        Task { await relayout(anchor: anchor, chapter: currentChapter, generation: generation) }
     }
 
     // MARK: - 批注

@@ -24,8 +24,22 @@ final class LibraryChapterInfoStore: ObservableObject {
         loading.insert(id)
         Task { @MainActor in
             defer { loading.remove(id) }
+            // TXT 只读已落盘的索引，不在书架列表里触发大文件重新解析。
+            if book.format == .txt {
+                guard let index = TXTIndexStore.load(bookID: id),
+                      index.version == TXTIndexer.indexVersion,
+                      !index.chapters.isEmpty else {
+                    failed.insert(id)
+                    return
+                }
+                let titles = index.chapters.map(\.title)
+                let lastTitle = index.chapters.last(where: { !$0.isContinuation })?.title
+                    ?? index.chapters.last?.title
+                infos[id] = Info(titles: titles, lastTitle: lastTitle)
+                return
+            }
             do {
-                let document = try BookDocumentFactory.makeDocument(for: book)
+                let document = try await BookDocumentFactory.makeDocument(for: book)
                 let chapters = document.chapters
                 let lastTitle = chapters.last(where: { !$0.isContinuation })?.title
                     ?? chapters.last?.title

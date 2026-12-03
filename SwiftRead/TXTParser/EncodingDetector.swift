@@ -17,7 +17,7 @@ enum TextEncodingDetector {
 
         if let hint = utf16WithoutBOM(sample) { return hint }
 
-        if isLikelyUTF8(sample) { return .utf8 }
+        if isLikelyUTF8(data) { return .utf8 }
 
         var best: (encoding: String.Encoding, score: Int) = (gb18030, Int.min)
         for encoding in [gb18030, big5, .utf16LittleEndian] {
@@ -69,8 +69,18 @@ enum TextEncodingDetector {
     }
 
     private static func isLikelyUTF8(_ data: Data) -> Bool {
-        guard let text = String(data: data, encoding: .utf8) else { return false }
-        return !text.contains("\u{FFFD}")
+        // 采样窗口可能刚好截断在多字节字符中间，需要容忍末尾 1–3 个残缺字节，
+        // 否则合法的 UTF-8 文件会被误判成其它编码。
+        guard !data.isEmpty else { return false }
+        let maxTrim = min(3, data.count)
+        for trim in 0...maxTrim {
+            let end = data.count - trim
+            guard end > 0 else { continue }
+            if let text = String(data: data.prefix(end), encoding: .utf8) {
+                return !text.contains("\u{FFFD}")
+            }
+        }
+        return false
     }
 
     private static func score(_ text: String) -> Int {

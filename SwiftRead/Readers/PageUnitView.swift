@@ -28,12 +28,11 @@ struct PageUnitView: View {
 
     var body: some View {
         ZStack {
-            // 有背景图时由阅读器外层统一绘制，页面保持透明，滚动/翻页时背景连续。
-            if theme.hasBackgroundImage {
-                Color.clear
-            } else {
-                theme.background
-            }
+            // 每一页都自带完整背景（纯色或背景图）。
+            // 这样翻页时背景会与正文一起参与同一个动画容器，
+            // 不会出现「背景固定在屏幕上、正文单独翻动」的割裂感。
+            ThemeBackgroundView(theme: theme)
+                .frame(width: containerSize.width, height: containerSize.height)
 
             VStack(spacing: 0) {
                 if headerHeight > 0 {

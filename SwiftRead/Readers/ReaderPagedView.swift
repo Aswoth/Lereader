@@ -10,20 +10,27 @@ struct ReaderPagedView: View {
     let onSelectionMenuRequest: (String, NSRange, CGRect?, Bool) -> Void
     let onSelectionMenuDismiss: () -> Void
 
-    @State private var progress: Double = 0
+    /// 当前翻页进度：0 = 完全停留在当前页，1 = 下一页完全就位。
+    /// 唯一的翻页状态源，正文与背景都由它驱动；手指停住，它就不变。
+    @State private var pageTurnProgress: CGFloat = 0
     @State private var direction: PageTurnDirection = .forward
-    @State private var isTurning = false
     @State private var dragActive = false
+    @State private var isTurning = false
     @State private var incomingSnapshot: PageSnapshot?
     @State private var selectingText = false
+    /// 本次拖动是否已经越过横向判定阈值。
+    @State private var horizontalIntent = false
 
-    private let turnDuration: Double = 0.34
+    /// 完成翻页所需的最小拖动比例（占页宽）。
+    private let completeThreshold: CGFloat = 0.35
+
+    private var animatable: Bool { vm.settings.transitionType != .none }
 
     var body: some View {
         ZStack {
             if let snapshot = vm.currentSnapshot {
                 PageTransitionEngine(type: vm.settings.transitionType,
-                                     progress: progress,
+                                     progress: Double(pageTurnProgress),
                                      direction: direction,
                                      size: availableSize,
                                      current: AnyView(pageUnit(snapshot)),
@@ -32,26 +39,54 @@ struct ReaderPagedView: View {
                 ProgressView()
                     .tint(vm.theme.secondaryColor)
             } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "text.book.closed")
-                        .font(.system(size: 30, weight: .light))
-                    Text("这一章暂时没有可显示的内容")
-                        .font(.system(size: 14))
-                }
-                .foregroundStyle(vm.theme.secondaryColor)
+                unavailableView
             }
         }
         .frame(width: availableSize.width, height: availableSize.height)
         .contentShape(Rectangle())
-        .gesture(dragGesture, including: selectingText ? .none : .all)
-        .onChange(of: vm.currentChapter) { _, _ in selectingText = false }
-        .onChange(of: vm.currentPage) { _, _ in selectingText = false }
+        // 高优先级：正文是 UITextView（自带手势），用 highPriority 保证横向拖动
+        // 始终由翻页手势接管，不会被文本层吞掉。
+        .highPriorityGesture(dragGesture, including: selectingText ? .none : .all)
+        .onChange(of: vm.currentChapter) { _, _ in
+            selectingText = false
+            resetTurnState()
+        }
+        .onChange(of: vm.currentPage) { _, _ in
+            selectingText = false
+        }
+    }
+
+    private var unavailableView: some View {
+        VStack(spacing: 14) {
+            Image(systemName: vm.currentChapterState == .failed ? "exclamationmark.triangle" : "text.book.closed")
+                .font(.system(size: 30, weight: .light))
+            Text(vm.currentChapterState == .failed ? "这一段没有可显示的正文" : "正在准备本章内容…")
+                .font(.system(size: 14))
+            HStack(spacing: 10) {
+                Button("重新排版") {
+                    Task { await vm.retryCurrentChapter() }
+                }
+                .font(.system(size: 13, weight: .medium))
+                if vm.hasNextChapter {
+                    Button("下一章") {
+                        Task { await vm.jumpToChapter(offset: 1) }
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                }
+            }
+            .padding(.top, 2)
+        }
+        .foregroundStyle(vm.theme.secondaryColor)
     }
 
     private var incomingView: some View {
         Group {
-            if let incomingSnapshot { pageUnit(incomingSnapshot) }
-            else { vm.theme.hasBackgroundImage ? Color.clear : vm.theme.background }
+            if let incomingSnapshot {
+                pageUnit(incomingSnapshot)
+            } else {
+                // 相邻页还没准备好时用同款主题背景占位，避免出现纯黑/闪烁。
+                ThemeBackgroundView(theme: vm.theme)
+            }
         }
     }
 
@@ -86,96 +121,146 @@ struct ReaderPagedView: View {
             .id("\(snapshot.chapterIndex)-\(snapshot.pageIndex)")
     }
 
-    // MARK: - 手势
+    // MARK: - 手势驱动的翻页
 
     private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 16)
+        // 极小的触发距离：手指一动页面就开始跟手，不需要先「滑够一段」。
+        DragGesture(minimumDistance: 6, coordinateSpace: .local)
             .onChanged { value in
-                guard !isTurning,
-                      !selectingText,
-                      vm.settings.transitionType != .none else { return }
-                let dx = value.translation.width
-                let dy = value.translation.height
-                guard abs(dx) > 6 else { return }
-                // 优先判定为横向翻页，避免拖动选择手柄时误触发翻页。
-                guard abs(dx) > abs(dy) * 1.2 else { return }
-                let dir: PageTurnDirection = dx < 0 ? .forward : .backward
-
-                if !dragActive {
-                    guard beginTurn(dir) else { return }
-                    dragActive = true
-                }
-                guard dir == direction else { return }
-                progress = min(1, abs(dx) / max(availableSize.width, 1))
+                applyDrag(dx: value.translation.width, dy: value.translation.height)
             }
             .onEnded { value in
-                guard dragActive, !isTurning else { return }
-                let predicted = value.predictedEndTranslation.width
-                let shouldComplete = progress > 0.26 || abs(predicted) > availableSize.width * 0.42
-                if shouldComplete {
-                    finishTurn()
-                } else {
-                    cancelTurn()
-                }
+                endDrag(travelled: abs(value.translation.width),
+                        predicted: abs(value.predictedEndTranslation.width))
             }
     }
 
+    /// 手指移动的实时处理：判定方向、接管手势、按位移更新翻页进度。
+    /// 手势与验证脚本共用这一条路径，保证行为一致。
+    private func applyDrag(dx: CGFloat, dy: CGFloat) {
+        guard !selectingText, !isTurning else { return }
+        let width = max(availableSize.width, 1)
+
+        if !dragActive {
+            guard abs(dx) > 4 else { return }
+            // 先做方向判定：横向位移明显大于纵向才接管，避免抢走上下滚动与选择手柄。
+            guard abs(dx) > abs(dy) * 1.15 else { return }
+            let dir: PageTurnDirection = dx < 0 ? .forward : .backward
+            guard beginTurn(dir) else { return }
+            dragActive = true
+            horizontalIntent = true
+        }
+        guard horizontalIntent else { return }
+
+        // 进度 = 沿当前方向的有效位移 / 页宽。
+        // 手指往回拖过起点时进度自然回到 0，而不是冻结在上一帧，
+        // 保证「页面位置」与「手指位置」始终一一对应。
+        let signed = direction == .forward ? -dx : dx
+        pageTurnProgress = min(1, max(0, signed / width))
+    }
+
+    /// 手指抬起：按拖动距离与速度决定补完翻页还是回弹。
+    private func endDrag(travelled: CGFloat, predicted: CGFloat) {
+        guard dragActive, horizontalIntent, !isTurning else {
+            resetTurnState()
+            return
+        }
+        let width = max(availableSize.width, 1)
+        // 快速轻扫：预测终点超过 45% 页宽、明显超出实际位移（说明有速度），
+        // 并且已经拖出 6% 以上，视为有意翻页，避免误触。
+        let velocitySwipe = predicted > width * 0.45
+            && predicted > travelled * 1.4
+            && travelled > width * 0.06
+        let shouldComplete = pageTurnProgress >= completeThreshold || velocitySwipe
+        finishTurn(complete: shouldComplete)
+    }
+
+    /// 开始跟手翻页。返回 false 表示当前方向没有下一页/上一页，不接管手势。
     @discardableResult
     private func beginTurn(_ dir: PageTurnDirection) -> Bool {
         guard !isTurning else { return false }
+        guard vm.currentSnapshot != nil else { return false }
+
+        let hasTarget: Bool
+        switch dir {
+        case .forward:
+            hasTarget = vm.currentPage + 1 < vm.chapterPageCount || vm.hasNextChapter
+        case .backward:
+            hasTarget = vm.currentPage > 0 || vm.hasPreviousChapter
+        }
+        guard hasTarget else { return false }
+
         direction = dir
         incomingSnapshot = dir == .forward ? vm.nextSnapshot : vm.previousSnapshot
-        guard vm.settings.transitionType != .none, incomingSnapshot != nil else {
-            Task { await vm.turnPage(forward: dir == .forward) }
-            return false
+        if incomingSnapshot == nil {
+            // 相邻页尚未就绪（例如刚打开书籍）：立刻请求，同时用主题背景占位。
+            Task { await vm.prepareAdjacent(forward: dir == .forward) }
+        }
+        if !animatable {
+            // 无动画模式不做跟手位移：拖动期间页面不移动，松手后即时切页。
+            pageTurnProgress = 0
         }
         return true
     }
 
-    private func finishTurn() {
+    private func finishTurn(complete: Bool) {
         guard !isTurning else { return }
-        isTurning = true
-        withAnimation(.easeOut(duration: turnDuration)) { progress = 1 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + turnDuration + 0.02) {
-            let dir = direction
-            Task {
-                await vm.turnPage(forward: dir == .forward)
-                progress = 0
-                incomingSnapshot = nil
-                isTurning = false
-                dragActive = false
-            }
-        }
-    }
-
-    private func cancelTurn() {
-        withAnimation(.easeOut(duration: 0.22)) { progress = 0 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-            incomingSnapshot = nil
-            dragActive = false
-        }
-    }
-
-    private func animateTurn(_ dir: PageTurnDirection) {
-        guard !isTurning, !dragActive else { return }
-        direction = dir
-        incomingSnapshot = dir == .forward ? vm.nextSnapshot : vm.previousSnapshot
-        if vm.settings.transitionType == .none || incomingSnapshot == nil {
-            Task {
-                await vm.turnPage(forward: dir == .forward)
-                vm.showChrome = false
+        let remaining = max(0, 1 - pageTurnProgress)
+        if !complete {
+            isTurning = true
+            withAnimation(.easeOut(duration: 0.18)) { pageTurnProgress = 0 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                resetTurnState()
             }
             return
         }
+
         isTurning = true
-        withAnimation(.easeInOut(duration: turnDuration)) { progress = 1 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + turnDuration + 0.02) {
-            Task {
-                await vm.turnPage(forward: dir == .forward)
-                progress = 0
-                incomingSnapshot = nil
-                isTurning = false
+        if animatable {
+            // 补完剩余位移，时长与剩余距离相关，不会出现「手指停了还匀速播完」的割裂感。
+            let duration = 0.12 + 0.16 * Double(remaining)
+            withAnimation(.easeOut(duration: duration)) { pageTurnProgress = 1 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.01) {
+                commitTurn()
             }
+        } else {
+            commitTurn()
+        }
+    }
+
+    private func commitTurn() {
+        let dir = direction
+        Task {
+            await vm.turnPage(forward: dir == .forward)
+            pageTurnProgress = 0
+            incomingSnapshot = nil
+            isTurning = false
+            dragActive = false
+            horizontalIntent = false
+        }
+    }
+
+    private func resetTurnState() {
+        pageTurnProgress = 0
+        incomingSnapshot = nil
+        dragActive = false
+        isTurning = false
+        horizontalIntent = false
+    }
+
+    /// 点击翻页：同样先跟手（这里没有位移），按固定时长补完整页动画。
+    private func animateTurn(_ dir: PageTurnDirection) {
+        guard !dragActive, !isTurning, vm.currentSnapshot != nil else { return }
+        guard beginTurn(dir) else { return }
+        isTurning = true
+        if animatable {
+            let duration = 0.30
+            withAnimation(.easeInOut(duration: duration)) { pageTurnProgress = 1 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.01) {
+                commitTurn()
+            }
+        } else {
+            commitTurn()
         }
     }
 

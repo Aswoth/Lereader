@@ -7,6 +7,10 @@ struct BookListRow: View {
     let chapterInfo: LibraryChapterInfoStore.Info?
     let isLoadingChapters: Bool
     let chapterLoadFailed: Bool
+    /// 管理模式下的选中状态：在封面上描一圈强调色，与圆形选择框配合。
+    var isSelected: Bool = false
+    /// 按压态：只放大左侧封面，右侧书名、作者、章节与进度保持原位不动。
+    var isPressed: Bool = false
 
     @EnvironmentObject private var appSettings: AppSettings
 
@@ -57,6 +61,16 @@ struct BookListRow: View {
             BookCoverView(book: book, compact: true)
                 .frame(width: 76, height: 108)
                 .fixedSize()
+                .overlay {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color(hex: appSettings.appAccentHex), lineWidth: 2.5)
+                    }
+                }
+                // 只对封面做原地缩放：scaleEffect 不参与布局，右侧文字与进度完全不受影响。
+                .scaleEffect(isPressed ? 1.07 : 1)
+                .shadow(color: .black.opacity(isPressed ? 0.18 : 0), radius: 10, y: 5)
+                .zIndex(isPressed ? 1 : 0)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

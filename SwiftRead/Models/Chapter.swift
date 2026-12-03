@@ -49,6 +49,8 @@ enum BookDocumentError: LocalizedError {
     case corruptedFile(String)
     case unsupportedDRM
     case cancelled
+    /// 章节范围内没有可显示的正文（例如只有一行章节标题）。
+    case emptyChapter
 
     var errorDescription: String? {
         switch self {
@@ -57,6 +59,7 @@ enum BookDocumentError: LocalizedError {
         case .corruptedFile(let detail): return "文件已损坏或格式不受支持：\(detail)"
         case .unsupportedDRM: return "这本书带有 DRM 版权保护，暂不支持打开。"
         case .cancelled: return "操作已取消。"
+        case .emptyChapter: return "本段没有可显示的正文。"
         }
     }
 }

@@ -6,25 +6,35 @@ struct LibraryView: View {
     @Environment(\.modelContext) private var context
     @EnvironmentObject private var themeManager: ThemeManager
     @EnvironmentObject private var appSettings: AppSettings
+    @EnvironmentObject private var openCenter: ExternalOpenCenter
     @Query(sort: \Book.addedDate, order: .reverse) private var books: [Book]
 
     @StateObject private var vm = LibraryViewModel()
     @StateObject private var chapterInfoStore = LibraryChapterInfoStore()
+    /// 管理模式的全部选择状态（网格 / 列表共用一份）。
+    @StateObject private var selection = LibrarySelectionModel()
     @State private var selectedBook: Book?
     @State private var showImporter = false
     @State private var deleteTarget: Book?
     @State private var renameTarget: Book?
     @State private var renameText = ""
-    @State private var showManagement = false
+    @State private var showBatchDeleteConfirm = false
+    @State private var batchErrorMessage: String?
+    @State private var isBatchBusy = false
+    /// 当前被按住的书籍：只用于封面原地放大，松手即回弹。
+    @State private var pressedBookID: UUID?
+    /// 长按后弹出的书籍菜单（自定义卡片，避免系统 contextMenu 把整块 cell 抬起）。
+    @State private var menuBook: Book?
 
     private var visibleBooks: [Book] { vm.visibleBooks(from: books) }
 
-    private var allowedTypes: [UTType] {
-        var types: [UTType] = [.plainText]
-        if let txt = UTType(filenameExtension: "txt") { types.append(txt) }
-        if let epub = UTType(filenameExtension: "epub") { types.append(epub) }
-        return types
-    }
+    /// 已选中的真实书籍对象（直接从全量书籍里按 ID 取，排序变化不影响）。
+    private var selectedBooks: [Book] { books.filter { selection.selectedIDs.contains($0.id) } }
+
+    private var accent: Color { Color(hex: appSettings.appAccentHex) }
+
+    /// 所有导入入口共用同一份文件类型声明。
+    private var allowedTypes: [UTType] { BookImporter.allowedContentTypes }
 
     var body: some View {
         NavigationStack {
@@ -32,10 +42,20 @@ struct LibraryView: View {
                 background.ignoresSafeArea()
                 content
                 if vm.isImporting { importOverlay }
+                if let book = menuBook { bookMenu(book) }
             }
-            .navigationTitle("闲阅")
+            // 底部批量操作栏用 safeAreaInset 固定：滚动内容会自动让出这块空间，
+            // 不会遮挡书架最后一本书，同时自动适配 Home Indicator。
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if selection.isManaging {
+                    batchBar
+                }
+            }
+            .navigationTitle(selection.isManaging ? "书籍管理" : "闲阅")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
+            // 管理模式下让出底部整条空间给批量操作栏，避免与 Tab 栏叠成两层。
+            .toolbar(selection.isManaging ? .hidden : .visible, for: .tabBar)
             // 固定为常显抽屉：`.automatic` 会在切回本 Tab 时沿用一个「已收起」的偏移量，
             // 表现为搜索栏消失、必须下拉才重新出现（TabView 复用 NavigationStack 时的已知行为）。
             .searchable(text: $vm.searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索书名、作者")
@@ -86,34 +106,61 @@ struct LibraryView: View {
             } message: {
                 Text("此操作不可撤销，书籍文件也会一并删除。")
             }
-            .sheet(isPresented: $showManagement) {
-                BookManagementSheet()
-                    .environmentObject(themeManager)
-                    .environmentObject(appSettings)
+            .alert("删除所选书籍？", isPresented: $showBatchDeleteConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("删除", role: .destructive) { performBatchDelete() }
+            } message: {
+                Text("确定删除已选择的 \(selection.count) 本书籍吗？删除后将无法在书架中继续阅读。")
             }
-            .onOpenURL { url in
-                let ext = url.pathExtension.lowercased()
-                if ["ttf", "otf", "ttc", "otc"].contains(ext) {
-                    if FontRegistry.shared.importFont(from: url) {
-                        vm.alertMessage = "字体已导入，可在阅读设置 → 排版 → 字体中选择"
-                    } else {
-                        vm.alertMessage = "字体导入失败，请确认文件为有效的 TTF/OTF 字体"
-                    }
-                    return
-                }
-                Task {
-                    guard let book = await vm.importExternalFile(url, context: context) else { return }
-                    if let current = selectedBook {
-                        // 正在阅读同一本书时不打断；否则先关闭当前阅读再打开新书。
-                        if current.id == book.id { return }
-                        selectedBook = nil
-                        try? await Task.sleep(nanoseconds: 350_000_000)
-                    }
-                    open(book)
-                }
+            .alert("操作失败", isPresented: Binding(get: { batchErrorMessage != nil },
+                                                 set: { if !$0 { batchErrorMessage = nil } })) {
+                Button("好") { batchErrorMessage = nil }
+            } message: {
+                Text(batchErrorMessage ?? "")
             }
+            // 外部文件（文件 App「打开方式」、系统分享）统一由 ExternalOpenCenter 投递，
+            // 无论当前停留在哪个 Tab，最终都走同一个导入服务。
+            .task {
+                await processPendingExternalFiles()
+            }
+            .onChange(of: openCenter.pending.count) { _, _ in
+                Task { await processPendingExternalFiles() }
+            }
+            // 搜索 / 只看收藏会改变「当前展示范围」，选中集合随之收敛，
+            // 保证批量操作的始终是用户眼前这些书。
+            .onChange(of: vm.searchText) { _, _ in selection.prune(keeping: visibleBooks) }
+            .onChange(of: vm.onlyFavorites) { _, _ in selection.prune(keeping: visibleBooks) }
+            .onChange(of: books.count) { _, _ in selection.prune(keeping: visibleBooks) }
         }
         .tint(Color(hex: appSettings.appAccentHex))
+    }
+
+    /// 处理系统投递进来的文件：字体走字体注册，TXT/EPUB 走统一导入服务。
+    private func processPendingExternalFiles() async {
+        let urls = openCenter.drain()
+        guard !urls.isEmpty else { return }
+        for url in urls {
+            await handleExternalFile(url)
+        }
+    }
+
+    private func handleExternalFile(_ url: URL) async {        let ext = url.pathExtension.lowercased()
+        if ["ttf", "otf", "ttc", "otc"].contains(ext) {
+            if FontRegistry.shared.importFont(from: url) {
+                vm.alertMessage = "字体已导入，可在阅读设置 → 排版 → 字体中选择"
+            } else {
+                vm.alertMessage = "字体导入失败，请确认文件为有效的 TTF/OTF 字体"
+            }
+            return
+        }
+        guard let book = await vm.importExternalFile(url, context: context) else { return }
+        if let current = selectedBook {
+            // 正在阅读同一本书时不打断；否则先关闭当前阅读再打开新书。
+            if current.id == book.id { return }
+            selectedBook = nil
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+        open(book)
     }
 
     // MARK: - 内容
@@ -159,59 +206,93 @@ struct LibraryView: View {
     }
 
     private func gridCell(_ book: Book) -> some View {
-        Button {
-            open(book)
-        } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                BookCoverView(book: book)
-                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                Text(book.title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 4) {
-                    Text(book.displayAuthor)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if book.hasStarted {
-                        Text(book.progressLabel)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+        let selected = selection.isSelected(book)
+        let pressed = pressedBookID == book.id
+        return VStack(alignment: .leading, spacing: 7) {
+            BookCoverView(book: book)
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                .overlay {
+                    if selection.isManaging && selected {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(accent, lineWidth: 2.5)
                     }
                 }
+                // 原地放大只作用于封面：scaleEffect 不改变布局，
+                // 下方书名、作者、进度不会被推着一起变大或位移。
+                .scaleEffect(pressed ? 1.07 : 1)
+                .shadow(color: .black.opacity(pressed ? 0.20 : 0), radius: 12, y: 6)
+                .zIndex(pressed ? 1 : 0)
+            Text(book.title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 4) {
+                Text(book.displayAuthor)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if book.hasStarted {
+                    Text(book.progressLabel)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
             }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .contextMenu { contextMenu(for: book) }
+        .contentShape(Rectangle())
+        .overlay(alignment: .topLeading) {
+            if selection.isManaging {
+                selectionBadge(selected)
+                    .padding(6)
+            }
+        }
+        .bookPressable(enabled: !selection.isManaging,
+                       onChange: { setPressed(book, $0) },
+                       onLongPress: { presentMenu(for: book) })
+        .onTapGesture { handleTap(book) }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isButton)
+        .animation(.easeOut(duration: 0.18), value: selected)
+        .animation(.easeOut(duration: 0.18), value: selection.isManaging)
     }
 
     private var listContent: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(visibleBooks) { book in
-                    Button {
-                        open(book)
-                    } label: {
-                        BookListRow(book: book,
-                                    chapterInfo: chapterInfoStore.info(for: book.id),
-                                    isLoadingChapters: chapterInfoStore.isLoading(book.id),
-                                    chapterLoadFailed: chapterInfoStore.hasFailed(book.id))
-                            .overlay(alignment: .bottom) {
-                                Rectangle()
-                                    .fill(Color(uiColor: .separator).opacity(0.5))
-                                    .frame(height: 0.5)
-                                    .padding(.leading, 104)
+                    let selected = selection.isSelected(book)
+                    let pressed = pressedBookID == book.id
+                    BookListRow(book: book,
+                                chapterInfo: chapterInfoStore.info(for: book.id),
+                                isLoadingChapters: chapterInfoStore.isLoading(book.id),
+                                chapterLoadFailed: chapterInfoStore.hasFailed(book.id),
+                                isSelected: selection.isManaging && selected,
+                                isPressed: pressed)
+                        .background(selection.isManaging && selected ? accent.opacity(0.07) : Color.clear)
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(Color(uiColor: .separator).opacity(0.5))
+                                .frame(height: 0.5)
+                                .padding(.leading, 104)
+                        }
+                        .overlay(alignment: .topLeading) {
+                            if selection.isManaging {
+                                selectionBadge(selected)
+                                    .padding(.leading, 20)
+                                    .padding(.top, 14)
                             }
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu { contextMenu(for: book) }
-                    .task { chapterInfoStore.load(for: book) }
+                        }
+                        .contentShape(Rectangle())
+                        .bookPressable(enabled: !selection.isManaging,
+                                       onChange: { setPressed(book, $0) },
+                                       onLongPress: { presentMenu(for: book) })
+                        .onTapGesture { handleTap(book) }
+                        .accessibilityAddTraits(.isButton)
+                        .animation(.easeOut(duration: 0.18), value: selected)
+                        .task { chapterInfoStore.load(for: book) }
                 }
             }
             .padding(.top, 4)
@@ -219,30 +300,138 @@ struct LibraryView: View {
         }
     }
 
+    /// 管理模式下的圆形选择框：选中为强调色实心 + 白色勾选，未选中为中性描边。
+    private func selectionBadge(_ selected: Bool) -> some View {
+        ZStack {
+            Circle()
+                .fill(selected ? accent : Color.black.opacity(0.20))
+            Circle()
+                .strokeBorder(selected ? Color.white.opacity(0.95) : Color.white.opacity(0.9),
+                              lineWidth: 1.4)
+            if selected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: 23, height: 23)
+        .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
+        .transition(.scale.combined(with: .opacity))
+    }
+
+    // MARK: - 按压反馈与书籍菜单
+
+    /// 按下用较高的刚度快速顶起，松手用较低阻尼回弹，做出图标按压的「弹一下」。
+    private func setPressed(_ book: Book, _ pressing: Bool) {
+        if pressing {
+            withAnimation(.interpolatingSpring(stiffness: 360, damping: 26)) {
+                pressedBookID = book.id
+            }
+        } else {
+            guard pressedBookID == book.id else { return }
+            withAnimation(.interpolatingSpring(stiffness: 240, damping: 15)) {
+                pressedBookID = nil
+            }
+        }
+    }
+
+    private func presentMenu(for book: Book) {
+        // 菜单出现时先让封面回到原位，视线交给菜单。
+        pressedBookID = nil
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            menuBook = book
+        }
+    }
+
+    private func dismissMenu() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            menuBook = nil
+        }
+    }
+
+    /// 先收起菜单，等收起动画走完再触发 alert / 打开阅读页。
+    private func runMenuAction(_ action: @escaping () -> Void) {
+        dismissMenu()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: action)
+    }
+
     @ViewBuilder
-    private func contextMenu(for book: Book) -> some View {
+    private func bookMenu(_ book: Book) -> some View {
+        ZStack {
+            Color.black.opacity(0.16)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { dismissMenu() }
+
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    BookCoverView(book: book, compact: true)
+                        .frame(width: 34, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(book.title)
+                            .font(.system(size: 15, weight: .semibold))
+                            .lineLimit(1)
+                        Text(book.displayAuthor)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+
+                Divider().opacity(0.55)
+
+                menuRow("继续阅读", icon: "book") { open(book) }
+                menuRow(book.isFavorite ? "取消收藏" : "收藏",
+                        icon: book.isFavorite ? "star.slash" : "star") {
+                    LibraryStore.toggleFavorite(book, context: context)
+                }
+                menuRow("重命名", icon: "pencil") {
+                    renameText = book.title
+                    renameTarget = book
+                }
+                Divider().opacity(0.55).padding(.leading, 16)
+                menuRow("删除", icon: "trash", destructive: true) { deleteTarget = book }
+                Divider().opacity(0.55)
+                menuRow("取消", icon: "xmark") {}
+            }
+            .frame(width: 268)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.22), radius: 28, y: 14)
+            .transition(.scale(scale: 0.94).combined(with: .opacity))
+        }
+        .transition(.opacity)
+    }
+
+    private func menuRow(_ title: String,
+                         icon: String,
+                         destructive: Bool = false,
+                         action: @escaping () -> Void) -> some View {
         Button {
-            open(book)
+            runMenuAction(action)
         } label: {
-            Label("继续阅读", systemImage: "book")
+            HStack(spacing: 11) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 20)
+                Text(title)
+                    .font(.system(size: 15))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(destructive ? Color.red : Color.primary)
+            .padding(.horizontal, 16)
+            .frame(height: 46)
+            .contentShape(Rectangle())
         }
-        Button {
-            LibraryStore.toggleFavorite(book, context: context)
-        } label: {
-            Label(book.isFavorite ? "取消收藏" : "收藏", systemImage: book.isFavorite ? "star.slash" : "star")
-        }
-        Button {
-            renameText = book.title
-            renameTarget = book
-        } label: {
-            Label("重命名", systemImage: "pencil")
-        }
-        Divider()
-        Button(role: .destructive) {
-            deleteTarget = book
-        } label: {
-            Label("删除", systemImage: "trash")
-        }
+        .buttonStyle(.plain)
     }
 
     private var emptyState: some View {
@@ -266,7 +455,7 @@ struct LibraryView: View {
             }
             VStack(spacing: 10) {
                 Button {
-                    showImporter = true
+                    beginImport()
                 } label: {
                     Label("导入电子书", systemImage: "plus")
                         .font(.system(size: 15, weight: .semibold))
@@ -303,100 +492,320 @@ struct LibraryView: View {
         .transition(.opacity)
     }
 
+    // MARK: - 顶部工具栏
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    vm.layout = vm.layout == .grid ? .list : .grid
+        if selection.isManaging {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    exitManagement()
+                } label: {
+                    Text("完成")
+                        .font(.system(size: 15, weight: .medium))
                 }
-            } label: {
-                Image(systemName: vm.layout == .grid ? "list.bullet" : "square.grid.2x2")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
             }
-            .accessibilityLabel(vm.layout == .grid ? "切换为列表视图" : "切换为网格视图")
-        }
 
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Section("书架排序") {
-                    ForEach(BookSortOrder.allCases) { order in
-                        Button {
-                            vm.sortOrder = order
-                        } label: {
-                            if vm.sortOrder == order {
-                                Label(order.title, systemImage: "checkmark")
-                            } else {
-                                Text(order.title)
+            // 管理模式仍保留视图切换，网格 / 列表共用同一份选中集合。
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        vm.layout = vm.layout == .grid ? .list : .grid
+                    }
+                } label: {
+                    Image(systemName: vm.layout == .grid ? "list.bullet" : "square.grid.2x2")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(vm.layout == .grid ? "切换为列表视图" : "切换为网格视图")
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        selection.toggleSelectAll(in: visibleBooks)
+                    }
+                } label: {
+                    Text(selection.allSelected(in: visibleBooks) ? "取消全选" : "全选")
+                        .font(.system(size: 15, weight: .medium))
+                }
+                .disabled(visibleBooks.isEmpty)
+            }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        vm.layout = vm.layout == .grid ? .list : .grid
+                    }
+                } label: {
+                    Image(systemName: vm.layout == .grid ? "list.bullet" : "square.grid.2x2")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(vm.layout == .grid ? "切换为列表视图" : "切换为网格视图")
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Section("书架排序") {
+                        ForEach(BookSortOrder.allCases) { order in
+                            Button {
+                                vm.sortOrder = order
+                            } label: {
+                                if vm.sortOrder == order {
+                                    Label(order.title, systemImage: "checkmark")
+                                } else {
+                                    Text(order.title)
+                                }
                             }
                         }
                     }
+
+                    Section {
+                        Button {
+                            vm.onlyFavorites.toggle()
+                        } label: {
+                            Label(vm.onlyFavorites ? "显示全部书籍" : "只看收藏",
+                                  systemImage: vm.onlyFavorites ? "star.slash" : "star")
+                        }
+                        Button {
+                            beginImport()
+                        } label: {
+                            Label("导入书籍", systemImage: "square.and.arrow.down")
+                        }
+                        Button {
+                            enterManagement()
+                        } label: {
+                            Label("书籍管理", systemImage: "checkmark.circle")
+                        }
+                        .disabled(books.isEmpty)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("展开书架菜单")
+            }
+        }
+    }
+
+    // MARK: - 底部批量操作栏
+
+    private enum FavoriteBatchState: Equatable {
+        /// 所选全部未收藏 → 执行「收藏」。
+        case allUnfavorited
+        /// 所选全部已收藏 → 执行「取消收藏」。
+        case allFavorited
+        /// 有收藏也有未收藏 → 明确提示「收藏所选」会把全部设为收藏。
+        case mixed
+
+        var title: String {
+            switch self {
+            case .allUnfavorited: return "收藏"
+            case .allFavorited: return "取消收藏"
+            case .mixed: return "收藏所选"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .allUnfavorited: return "star"
+            case .allFavorited: return "star.slash"
+            case .mixed: return "star"
+            }
+        }
+
+        /// 该操作最终要把所选书籍设成什么状态。
+        var target: Bool {
+            self != .allFavorited
+        }
+    }
+
+    private var favoriteBatchState: FavoriteBatchState {
+        let selected = selectedBooks
+        guard !selected.isEmpty else { return .allUnfavorited }
+        let favorited = selected.filter(\.isFavorite).count
+        if favorited == 0 { return .allUnfavorited }
+        if favorited == selected.count { return .allFavorited }
+        return .mixed
+    }
+
+    private var batchBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(selection.hasSelection ? "已选 \(selection.count) 本" : "未选择书籍")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                    if let hint = batchHint {
+                        Text(hint)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                batchButton(title: favoriteBatchState.title,
+                            systemImage: favoriteBatchState.icon,
+                            tint: accent,
+                            enabled: selection.hasSelection && !isBatchBusy) {
+                    applyFavoriteToSelection()
                 }
 
-                Section {
-                    Button {
-                        vm.onlyFavorites.toggle()
-                    } label: {
-                        Label(vm.onlyFavorites ? "显示全部书籍" : "只看收藏",
-                              systemImage: vm.onlyFavorites ? "star.slash" : "star")
-                    }
-                    Button {
-                        showImporter = true
-                    } label: {
-                        Label("导入书籍", systemImage: "square.and.arrow.down")
-                    }
-                    Button {
-                        showManagement = true
-                    } label: {
-                        Label("书籍管理", systemImage: "slider.horizontal.3")
-                    }
+                batchButton(title: "删除",
+                            systemImage: "trash",
+                            tint: .red,
+                            enabled: selection.hasSelection && !isBatchBusy) {
+                    showBatchDeleteConfirm = true
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
             }
-            .accessibilityLabel("展开书架菜单")
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
         }
+        .background(.regularMaterial, ignoresSafeAreaEdges: .bottom)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private var batchHint: String? {
+        guard selection.hasSelection else { return "点击书籍进行选择" }
+        let selected = selectedBooks
+        let favorited = selected.filter(\.isFavorite).count
+        switch favoriteBatchState {
+        case .mixed:
+            return "其中 \(selected.count - favorited) 本未收藏，将全部收藏"
+        case .allFavorited:
+            return "所选均已收藏"
+        case .allUnfavorited:
+            return "所选均未收藏"
+        }
+    }
+
+    private func batchButton(title: String,
+                             systemImage: String,
+                             tint: Color,
+                             enabled: Bool,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(tint.opacity(enabled ? 0.14 : 0.07), in: Capsule())
+            .foregroundStyle(enabled ? tint : Color.secondary)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+    }
+
+    // MARK: - 操作
+
+    /// 唯一的导入入口：中间按钮与右上角菜单都调用它，
+    /// 复用同一个 fileImporter（同一套文件类型、校验、导入服务与持久化逻辑）。
+    private func beginImport() {
+        showImporter = true
     }
 
     private func open(_ book: Book) {
         selectedBook = book
     }
+
+    /// 管理模式点击书籍只切换选择，不进入阅读。
+    private func handleTap(_ book: Book) {
+        guard selection.isManaging else {
+            open(book)
+            return
+        }
+        withAnimation(.easeOut(duration: 0.16)) {
+            selection.toggle(book)
+        }
+    }
+
+    private func enterManagement() {
+        withAnimation(.easeInOut(duration: 0.22)) {
+            selection.enter()
+        }
+    }
+
+    private func exitManagement() {
+        withAnimation(.easeInOut(duration: 0.22)) {
+            selection.exit()
+        }
+    }
+
+    private func applyFavoriteToSelection() {
+        let targets = selectedBooks
+        guard !targets.isEmpty, !isBatchBusy else { return }
+        isBatchBusy = true
+        defer { isBatchBusy = false }
+
+        let target = favoriteBatchState.target
+        // 与单本收藏走同一个持久化入口，直接修改 Book.isFavorite 并保存。
+        if !LibraryStore.setFavorite(target, for: targets, context: context) {
+            batchErrorMessage = "收藏状态保存失败，请重试。"
+        }
+    }
+
+    private func performBatchDelete() {
+        let targets = selectedBooks
+        guard !targets.isEmpty, !isBatchBusy else { return }
+        isBatchBusy = true
+        defer { isBatchBusy = false }
+
+        let ids = Set(targets.map(\.id))
+        CoverImageCache.clear()
+        let saved = LibraryStore.delete(targets, context: context)
+
+        // 正在阅读的书被删除时，一并关闭阅读界面，避免留下无效引用。
+        if let current = selectedBook, ids.contains(current.id) {
+            selectedBook = nil
+        }
+        // 统一行为：删除后退出管理模式并清空临时选择。
+        exitManagement()
+
+        if !saved {
+            batchErrorMessage = "删除未能写入本地存储，请重试。"
+        }
+    }
+
 }
 
-struct AboutView: View {
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var appSettings: AppSettings
+/// 按下即反馈、松手回弹、长按弹菜单。
+/// 不使用系统 `contextMenu`：它会把整个 cell 连书名一起抬起并虚化背景，
+/// 而这里需要封面位置完全不动，只在原地做一次轻微缩放。
+private struct BookPressable: ViewModifier {
+    let enabled: Bool
+    let onChange: (Bool) -> Void
+    let onLongPress: () -> Void
 
-    var body: some View {
-        VStack(spacing: 16) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color(hex: appSettings.appAccentHex).opacity(0.1))
-                    .frame(width: 76, height: 76)
-                Image(systemName: "book.pages")
-                    .font(.system(size: 32, weight: .light))
-                    .foregroundStyle(Color(hex: appSettings.appAccentHex))
-            }
-            Text("闲阅")
-                .font(.system(size: 21, weight: .semibold))
-            Text("本地电子书阅读器 · TXT / EPUB")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-            Text("使用 SwiftUI、TextKit 2 与 CoreText 构建，\n所有书籍与阅读记录仅保存在本机。")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .lineSpacing(3)
-            Button("好") { dismiss() }
-                .buttonStyle(.borderedProminent)
-                .tint(Color(hex: appSettings.appAccentHex))
-                .padding(.top, 6)
+    func body(content: Content) -> some View {
+        if enabled {
+            content.onLongPressGesture(minimumDuration: 0.42,
+                                       maximumDistance: 10,
+                                       pressing: onChange,
+                                       perform: onLongPress)
+        } else {
+            content
         }
-        .padding(28)
+    }
+}
+
+private extension View {
+    func bookPressable(enabled: Bool,
+                       onChange: @escaping (Bool) -> Void,
+                       onLongPress: @escaping () -> Void) -> some View {
+        modifier(BookPressable(enabled: enabled, onChange: onChange, onLongPress: onLongPress))
     }
 }

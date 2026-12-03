@@ -8,11 +8,12 @@ struct ReaderSettingsSheet: View {
     @EnvironmentObject private var themeManager: ThemeManager
     @EnvironmentObject private var appSettings: AppSettings
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var tab: SettingsTab = .typography
     @State private var commitTask: Task<Void, Never>?
     @State private var showFontImporter = false
-    @State private var showThemeEditor = false
+    @State private var themeEditorRequest: ThemeEditorRequest?
     @State private var fontImportMessage: String?
     @ObservedObject private var fontRegistry = FontRegistry.shared
 
@@ -76,7 +77,14 @@ struct ReaderSettingsSheet: View {
         .onAppear {
             fontRegistry.loadIfNeeded()
         }
-        .onDisappear { commitTask?.cancel() }
+        .onDisappear {
+            // 关闭面板时把还在防抖队列里的修改立刻落盘，
+            // 否则拖动滑块后马上退出会丢失字号/字重等设置。
+            flushCommit()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { flushCommit() }
+        }
         .fileImporter(isPresented: $showFontImporter,
                       allowedContentTypes: fontContentTypes,
                       allowsMultipleSelection: false) { result in
@@ -98,12 +106,12 @@ struct ReaderSettingsSheet: View {
                 fontImportMessage = "无法读取字体文件"
             }
         }
-        .sheet(isPresented: $showThemeEditor) {
-            CustomThemeEditor(themeManager: themeManager) { theme in
+        .sheet(item: $themeEditorRequest) { request in
+            CustomThemeEditor(themeManager: themeManager, editing: request.theme) { theme in
                 vm.applySettings { $0.themeID = theme.id }
-                showThemeEditor = false
+                themeEditorRequest = nil
             }
-            .presentationDetents([.height(430)])
+            .presentationDetents([.height(460)])
             .presentationBackground(.regularMaterial)
             .presentationDragIndicator(.visible)
         }
@@ -398,7 +406,7 @@ struct ReaderSettingsSheet: View {
                         themeSwatch(theme)
                     }
                     Button {
-                        showThemeEditor = true
+                        themeEditorRequest = ThemeEditorRequest(theme: nil)
                     } label: {
                         VStack(spacing: 6) {
                             ZStack {
@@ -498,6 +506,11 @@ struct ReaderSettingsSheet: View {
         .buttonStyle(.plain)
         .contextMenu {
             if !theme.isBuiltIn {
+                Button {
+                    themeEditorRequest = ThemeEditorRequest(theme: theme)
+                } label: {
+                    Label("重命名 / 编辑主题", systemImage: "pencil")
+                }
                 Button(role: .destructive) {
                     themeManager.delete(theme)
                     if vm.settings.themeID == theme.id { vm.applySettings { $0.themeID = "sepia" } }
@@ -977,7 +990,7 @@ struct ReaderSettingsSheet: View {
                 toggleRow(title: "自动调节亮度", subtitle: "深色主题下自动降低屏幕亮度", isOn: liveToggleBinding(\.brightnessFollowTheme))
             }
 
-            section("还原与关于") {
+            section("还原") {
                 Button {
                     vm.applySettings { settings in
                         let themeID = settings.themeID
@@ -1004,18 +1017,6 @@ struct ReaderSettingsSheet: View {
                 Text("恢复字号、行距、字距、段距、边距、两端对齐、章节标题、页眉页脚与交互设置；主题、翻页方式与阅读模式保持不变。")
                     .font(.system(size: 11))
                     .foregroundStyle(vm.theme.secondaryColor)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("闲阅 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")")
-                        .font(.system(size: 12, weight: .medium))
-                    Text("本地阅读 · TXT / EPUB · SwiftUI + TextKit 2 / CoreText")
-                        .font(.system(size: 11))
-                        .foregroundStyle(vm.theme.secondaryColor)
-                    Text("所有书籍均保存在本机，不会上传到任何服务器。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(vm.theme.secondaryColor)
-                }
-                .padding(.top, 4)
             }
         }
     }
@@ -1120,6 +1121,19 @@ struct ReaderSettingsSheet: View {
             await MainActor.run { vm.commitLiveSettings() }
         }
     }
+
+    /// 立即提交防抖队列中的修改（关闭面板 / 进入后台时调用）。
+    private func flushCommit() {
+        commitTask?.cancel()
+        commitTask = nil
+        vm.commitLiveSettings()
+    }
+}
+
+/// 打开自定义主题编辑器：`theme == nil` 表示新建。
+struct ThemeEditorRequest: Identifiable {
+    let id = UUID()
+    let theme: ReadingTheme?
 }
 
 struct HourStepper: View {
@@ -1152,44 +1166,88 @@ struct HourStepper: View {
     }
 }
 
+/// 自定义主题编辑器：新建与编辑共用同一套状态。
+/// 修改检测基于「原始快照 vs 当前编辑值」，颜色比较统一换算成 UIColor，
+/// 避免 #7a5c3e / #7A5C3E 这类大小写差异导致「改了颜色却判定未修改」。
 struct CustomThemeEditor: View {
     @ObservedObject var themeManager: ThemeManager
+    /// nil 表示新建；非 nil 表示编辑已有自定义主题（主题 ID 保持不变）。
+    let editing: ReadingTheme?
     let onSave: (ReadingTheme) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    @State private var name = "我的主题"
-    @State private var backgroundHex = "#F6EFE1"
-    @State private var textHex = "#3B342A"
-    @State private var accentHex = "#7A5C3E"
-    @State private var isDark = false
+    private struct Snapshot: Equatable {
+        var name: String
+        var backgroundHex: String
+        var textHex: String
+        var accentHex: String
+        var isDark: Bool
+        var backgroundImageName: String?
+    }
+
+    @State private var name: String
+    @State private var backgroundHex: String
+    @State private var textHex: String
+    @State private var accentHex: String
+    @State private var isDark: Bool
     @State private var backgroundImageName: String?
     @State private var backgroundPreview: UIImage?
     @State private var photoItem: PhotosPickerItem?
+    /// 本次编辑中新写入的背景图，取消时清理。
+    @State private var createdImages: [String] = []
+    /// 本次编辑中被替换/移除的背景图，保存成功后再删除文件。
+    @State private var pendingDeletions: [String] = []
+    @State private var original: Snapshot
+
+    init(themeManager: ThemeManager, editing: ReadingTheme?, onSave: @escaping (ReadingTheme) -> Void) {
+        self.themeManager = themeManager
+        self.editing = editing
+        self.onSave = onSave
+        let theme = editing
+        let snapshot = Snapshot(name: theme?.name ?? "我的主题",
+                                backgroundHex: theme?.backgroundHex ?? "#F6EFE1",
+                                textHex: theme?.textHex ?? "#3B342A",
+                                accentHex: theme?.accentHex ?? "#7A5C3E",
+                                isDark: theme?.isDark ?? false,
+                                backgroundImageName: theme?.backgroundImageName)
+        _name = State(initialValue: snapshot.name)
+        _backgroundHex = State(initialValue: snapshot.backgroundHex)
+        _textHex = State(initialValue: snapshot.textHex)
+        _accentHex = State(initialValue: snapshot.accentHex)
+        _isDark = State(initialValue: snapshot.isDark)
+        _backgroundImageName = State(initialValue: snapshot.backgroundImageName)
+        _backgroundPreview = State(initialValue: snapshot.backgroundImageName.flatMap { ThemeBackgroundStore.image(named: $0) })
+        _original = State(initialValue: snapshot)
+    }
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 是否有有效修改：新建时只要名称非空即可保存；编辑时名称、颜色、深色标记、背景图任一变化即为已修改。
+    private var isDirty: Bool {
+        guard editing != nil else { return true }
+        if trimmedName != original.name { return true }
+        if isDark != original.isDark { return true }
+        if backgroundImageName != original.backgroundImageName { return true }
+        return !sameColor(backgroundHex, original.backgroundHex)
+            || !sameColor(textHex, original.textHex)
+            || !sameColor(accentHex, original.accentHex)
+    }
+
+    private var canSave: Bool {
+        !trimmedName.isEmpty && isDirty
+    }
+
+    private func sameColor(_ lhs: String, _ rhs: String) -> Bool {
+        UIColor(hex: lhs).isEqual(UIColor(hex: rhs))
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 18) {
                 HStack(spacing: 14) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color(hex: backgroundHex))
-                            .frame(width: 86, height: 110)
-                        if let image = backgroundPreview {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 86, height: 110)
-                                .clipped()
-                        }
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.8)
-                        VStack(spacing: 6) {
-                            Text("阅读").font(.system(size: 16, weight: .semibold))
-                            Text("预览文字").font(.system(size: 11))
-                        }
-                        .foregroundStyle(Color(hex: textHex))
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    previewCard
 
                     VStack(spacing: 12) {
                         HStack {
@@ -1198,6 +1256,7 @@ struct CustomThemeEditor: View {
                             TextField("主题名称", text: $name)
                                 .multilineTextAlignment(.trailing)
                                 .font(.system(size: 13))
+                                .submitLabel(.done)
                         }
                         ColorPicker("背景色", selection: colorBinding($backgroundHex), supportsOpacity: false)
                             .font(.system(size: 13))
@@ -1213,10 +1272,7 @@ struct CustomThemeEditor: View {
                             }
                             if backgroundImageName != nil {
                                 Button {
-                                    ThemeBackgroundStore.delete(named: backgroundImageName)
-                                    backgroundImageName = nil
-                                    backgroundPreview = nil
-                                    photoItem = nil
+                                    removeBackgroundImage()
                                 } label: {
                                     Text("移除")
                                         .font(.system(size: 12))
@@ -1231,34 +1287,31 @@ struct CustomThemeEditor: View {
                     }
                 }
 
-                Spacer()
+                Spacer(minLength: 0)
 
-                Button {
-                    let secondary = UIColor(hex: textHex)
-                        .blended(with: UIColor(hex: backgroundHex), ratio: 0.42)
-                        .hexString
-                    let theme = themeManager.addCustom(name: name,
-                                                       background: backgroundHex,
-                                                       text: textHex,
-                                                       secondary: secondary,
-                                                       accent: accentHex,
-                                                       isDark: isDark,
-                                                       backgroundImageName: backgroundImageName)
-                    onSave(theme)
-                } label: {
-                    Text("保存并使用")
+                if editing != nil, !isDirty {
+                    Text("修改名称、颜色或背景图后即可保存")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+
+                Button(action: save) {
+                    Text(editing == nil ? "保存并使用" : "保存修改")
                         .font(.system(size: 15, weight: .semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
-                        .background(Color(hex: accentHex), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .foregroundStyle(Color(hex: backgroundHex))
+                        .background(canSave ? Color(hex: accentHex) : Color.primary.opacity(0.10),
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(canSave ? Color(hex: backgroundHex) : Color.secondary)
                 }
                 .buttonStyle(.plain)
+                .disabled(!canSave)
             }
             .padding(20)
-            .navigationTitle("自定义主题")
+            .navigationTitle(editing == nil ? "自定义主题" : "编辑主题")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: backgroundHex) { _, newValue in
+                // 背景色变化后自动同步深浅标记，但仍允许用户手动覆盖。
                 isDark = UIColor(hex: newValue).relativeLuminance < 0.42
             }
             .onChange(of: photoItem) { _, item in
@@ -1268,20 +1321,135 @@ struct CustomThemeEditor: View {
                           let image = UIImage(data: data),
                           let savedName = ThemeBackgroundStore.save(image: image) else { return }
                     await MainActor.run {
-                        if let old = backgroundImageName {
-                            ThemeBackgroundStore.delete(named: old)
-                        }
-                        backgroundImageName = savedName
-                        backgroundPreview = ThemeBackgroundStore.image(named: savedName)
+                        replaceBackgroundImage(with: savedName, preview: ThemeBackgroundStore.image(named: savedName))
                     }
                 }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { cancel() }
                 }
             }
+            .onDisappear {
+                // 用户未保存就关闭（下拉手势等）时清理临时文件。
+                if !didSave { cleanupCreatedImages() }
+            }
         }
+        .interactiveDismissDisabled(false)
+    }
+
+    @State private var didSave = false
+
+    private var previewCard: some View {
+        ZStack {
+            Color(hex: backgroundHex)
+            if let image = backgroundPreview {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                Color(hex: backgroundHex).opacity(isDark ? 0.62 : 0.55)
+            }
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.black.opacity(0.08), lineWidth: 0.8)
+            VStack(spacing: 6) {
+                Text(trimmedName.isEmpty ? "未命名" : trimmedName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                Text("预览文字").font(.system(size: 11))
+                Capsule()
+                    .fill(Color(hex: accentHex))
+                    .frame(width: 46, height: 3)
+                    .padding(.top, 2)
+            }
+            .padding(8)
+            .foregroundStyle(Color(hex: textHex))
+        }
+        .frame(width: 96, height: 122)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    // MARK: - 背景图
+
+    private func replaceBackgroundImage(with name: String, preview: UIImage?) {
+        if let old = backgroundImageName {
+            pendingDeletions.append(old)
+            createdImages.removeAll { $0 == old }
+        }
+        createdImages.append(name)
+        backgroundImageName = name
+        backgroundPreview = preview
+    }
+
+    private func removeBackgroundImage() {
+        if let old = backgroundImageName {
+            pendingDeletions.append(old)
+            createdImages.removeAll { $0 == old }
+        }
+        backgroundImageName = nil
+        backgroundPreview = nil
+        photoItem = nil
+    }
+
+    private func cleanupCreatedImages() {
+        for name in createdImages {
+            ThemeBackgroundStore.delete(named: name)
+        }
+        createdImages.removeAll()
+    }
+
+    private func flushPendingDeletions() {
+        for name in pendingDeletions where name != backgroundImageName {
+            ThemeBackgroundStore.delete(named: name)
+        }
+        pendingDeletions.removeAll()
+    }
+
+    // MARK: - 保存
+
+    private func save() {
+        guard canSave else { return }
+        let secondary = UIColor(hex: textHex)
+            .blended(with: UIColor(hex: backgroundHex), ratio: 0.42)
+            .hexString
+
+        let theme: ReadingTheme
+        if var existing = editing {
+            // 原地更新：主题 ID 不变，不会产生重复主题，背景图与既有引用都保留。
+            existing.name = trimmedName
+            existing.backgroundHex = backgroundHex
+            existing.textHex = textHex
+            existing.secondaryTextHex = secondary
+            existing.accentHex = accentHex
+            existing.isDark = isDark
+            existing.backgroundImageName = backgroundImageName
+            themeManager.update(existing)
+            theme = existing
+        } else {
+            theme = themeManager.addCustom(name: trimmedName,
+                                           background: backgroundHex,
+                                           text: textHex,
+                                           secondary: secondary,
+                                           accent: accentHex,
+                                           isDark: isDark,
+                                           backgroundImageName: backgroundImageName)
+        }
+        didSave = true
+        createdImages.removeAll()
+        flushPendingDeletions()
+        // 保存成功后回到「未修改」状态，再次打开时按钮不会误启用。
+        original = Snapshot(name: trimmedName,
+                            backgroundHex: backgroundHex,
+                            textHex: textHex,
+                            accentHex: accentHex,
+                            isDark: isDark,
+                            backgroundImageName: backgroundImageName)
+        onSave(theme)
+    }
+
+    private func cancel() {
+        cleanupCreatedImages()
+        dismiss()
     }
 
     private func colorBinding(_ hex: Binding<String>) -> Binding<Color> {

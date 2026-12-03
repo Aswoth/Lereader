@@ -29,7 +29,7 @@ enum CacheManager {
             },
             CacheCategory(id: "txtindex",
                           title: "TXT 章节索引",
-                          detail: "章节识别结果，清理后下次打开会自动重建",
+                          detail: "章节识别结果与分页缓存，清理后下次打开会自动重建",
                           bytes: txtIndexSize()) {
                 clearTXTIndexes()
             },
@@ -87,7 +87,7 @@ enum CacheManager {
                                                                         includingPropertiesForKeys: [.fileSizeKey],
                                                                         options: [.skipsHiddenFiles]) else { return 0 }
         return files
-            .filter { $0.lastPathComponent.hasSuffix(".txtindex.json") }
+            .filter { $0.lastPathComponent.hasSuffix(".txtindex.json") || $0.lastPathComponent.hasSuffix(".pages.json") }
             .reduce(into: Int64(0)) { total, url in
                 if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize {
                     total += Int64(size)
@@ -108,7 +108,8 @@ enum CacheManager {
         guard let files = try? FileManager.default.contentsOfDirectory(at: AppPaths.library,
                                                                         includingPropertiesForKeys: nil,
                                                                         options: [.skipsHiddenFiles]) else { return }
-        for file in files where file.lastPathComponent.hasSuffix(".txtindex.json") {
+        for file in files where file.lastPathComponent.hasSuffix(".txtindex.json")
+            || file.lastPathComponent.hasSuffix(".pages.json") {
             try? FileManager.default.removeItem(at: file)
         }
     }

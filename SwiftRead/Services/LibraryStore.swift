@@ -3,7 +3,32 @@ import SwiftData
 
 @MainActor
 enum LibraryStore {
+    /// 删除单本书籍（含关联数据与本地文件）。
     static func delete(_ book: Book, context: ModelContext) {
+        _ = delete([book], context: context)
+    }
+
+    /// 批量删除：与单本删除共用同一套清理逻辑，最后只保存一次，
+    /// 避免连续点击或大批量操作时反复提交导致界面与数据库不一致。
+    /// 返回是否成功写入本地存储。
+    @discardableResult
+    static func delete(_ books: [Book], context: ModelContext) -> Bool {
+        guard !books.isEmpty else { return true }
+        for book in books {
+            removeRecords(for: book, context: context)
+        }
+        do {
+            try context.save()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// 清理单本书籍的关联记录与本地文件（不提交保存，由调用方统一 save）。
+    /// 只删除 App 自己保存的副本、封面、章节索引与分页缓存，
+    /// 不会触碰用户通过「文件」App 导入的原始文件。
+    private static func removeRecords(for book: Book, context: ModelContext) {
         let bookID = book.id
         BookFileStore.deleteFiles(for: book)
 
@@ -23,7 +48,6 @@ enum LibraryStore {
             }
         }
         context.delete(book)
-        try? context.save()
     }
 
     static func rename(_ book: Book, to title: String, context: ModelContext) {
@@ -34,8 +58,26 @@ enum LibraryStore {
     }
 
     static func toggleFavorite(_ book: Book, context: ModelContext) {
-        book.isFavorite.toggle()
-        try? context.save()
+        _ = setFavorite(!book.isFavorite, for: [book], context: context)
+    }
+
+    /// 批量设置收藏状态（收藏 / 取消收藏共用一个入口），只提交一次。
+    /// 返回是否成功写入本地存储；状态本就是目标值时视为成功。
+    @discardableResult
+    static func setFavorite(_ favorite: Bool, for books: [Book], context: ModelContext) -> Bool {
+        guard !books.isEmpty else { return true }
+        var changed = false
+        for book in books where book.isFavorite != favorite {
+            book.isFavorite = favorite
+            changed = true
+        }
+        guard changed else { return true }
+        do {
+            try context.save()
+            return true
+        } catch {
+            return false
+        }
     }
 
     static func saveProgress(location: ReadingLocation,

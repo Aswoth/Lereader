@@ -72,7 +72,7 @@ struct SettingsView: View {
                     } label: {
                         entryRow(icon: "info.circle",
                                  title: "关于 闲阅",
-                                 subtitle: "版本、构建与本地数据说明")
+                                 subtitle: "版本、作者与开源仓库")
                     }
                     .buttonStyle(.plain)
                 }

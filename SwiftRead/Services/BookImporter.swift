@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import UIKit
 import CryptoKit
+import UniformTypeIdentifiers
 
 struct ImportFailure: Identifiable {
     let id = UUID()
@@ -29,8 +30,24 @@ struct ImportReport {
     }
 }
 
+/// 书籍导入的唯一入口：书架中间按钮、右上角菜单、书籍管理、系统「打开方式」全部走这里。
+/// 文件复制、哈希、TXT 索引等重活放到后台任务，主线程只做 SwiftData 写入。
 @MainActor
 enum BookImporter {
+    /// 导入选择器支持的类型（TXT / EPUB）。所有入口共用同一份声明。
+    static var allowedContentTypes: [UTType] {
+        var types: [UTType] = [.plainText]
+        for ext in ["txt", "text"] {
+            if let type = UTType(filenameExtension: ext), !types.contains(type) {
+                types.append(type)
+            }
+        }
+        if let epub = UTType("org.idpf.epub-container") ?? UTType(filenameExtension: "epub") {
+            types.append(epub)
+        }
+        return types
+    }
+
     static func importFiles(_ urls: [URL],
                             context: ModelContext,
                             progress: @escaping (String, Double) -> Void) async -> ImportReport {
@@ -56,41 +73,132 @@ enum BookImporter {
         return report
     }
 
-    private static func importSingle(url: URL, context: ModelContext) async throws -> (book: Book, isNew: Bool) {
-        guard let format = BookFormat.detect(from: url) else {
-            throw BookDocumentError.corruptedFile("仅支持 TXT 与 EPUB 格式")
-        }
+    // MARK: - 单文件导入
 
+    /// 后台阶段产物：只包含值类型，可安全跨线程传递。
+    private struct StagedTXT {
+        let bookID: UUID
+        let destination: URL
+        let contentHash: String
+        let title: String
+        let originalName: String
+        let index: TXTIndex
+    }
+
+    private static func importSingle(url: URL, context: ModelContext) async throws -> (book: Book, isNew: Bool) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
         let bookID = UUID()
-        let destination = BookFileStore.destinationURL(bookID: bookID, format: format)
-        let copied = try copyFile(from: url, to: destination)
-        guard copied else { throw BookDocumentError.corruptedFile("无法读取文件") }
+        let baseTitle = url.deletingPathExtension().lastPathComponent
+        let originalName = url.lastPathComponent
 
-        let contentHash = try sha256(of: destination)
-        if let existing = try existingBook(withHash: contentHash, context: context) {
+        // 目录规则只在主线程读取一次，后台索引使用不可变快照。
+        let matcher = HeadingMatcher.current()
+        let ruleVersion = DirectoryRuleStore.shared.versionToken
+        let fallbackFormat = BookFormat.detect(from: url)
+
+        let staged = try await Task.detached(priority: .userInitiated) { () throws -> StagedTXT? in
+            let format = try Self.sniffFormat(at: url, fallback: fallbackFormat)
+            guard format == .txt else { return nil }
+            let destination = BookFileStore.destinationURL(bookID: bookID, format: .txt)
+            guard try Self.copyFile(from: url, to: destination) else {
+                throw BookDocumentError.corruptedFile("无法读取文件")
+            }
+            let hash = try Self.sha256(of: destination)
+            do {
+                let data = try Data(contentsOf: destination, options: .mappedIfSafe)
+                let index = try TXTIndexer.index(data: data, matcher: matcher, ruleVersion: ruleVersion)
+                TXTIndexStore.save(index, bookID: bookID)
+                return StagedTXT(bookID: bookID,
+                                 destination: destination,
+                                 contentHash: hash,
+                                 title: baseTitle,
+                                 originalName: originalName,
+                                 index: index)
+            } catch {
+                try? FileManager.default.removeItem(at: destination)
+                throw error
+            }
+        }.value
+
+        if let staged {
+            if let existing = try existingBook(withHash: staged.contentHash, context: context) {
+                try? FileManager.default.removeItem(at: staged.destination)
+                return (existing, false)
+            }
+            let coverName = await Task.detached(priority: .utility) {
+                CoverFactory.saveGeneratedCover(title: staged.title, author: "", bookID: staged.bookID)
+            }.value
+            let book = Book(id: staged.bookID,
+                            title: staged.title,
+                            author: "",
+                            publisher: "",
+                            fileName: staged.originalName,
+                            storedFileName: staged.destination.lastPathComponent,
+                            format: .txt,
+                            coverFileName: coverName,
+                            identifier: "",
+                            language: "",
+                            totalCharacterCount: staged.index.totalCharacters,
+                            contentHash: staged.contentHash)
+            context.insert(book)
+            try context.save()
+            return (book, true)
+        }
+
+        // EPUB：沿用现有的解析缓存流程（解析器依赖 UIKit，保持在主线程）。
+        return try await importEPUB(url: url,
+                                    bookID: bookID,
+                                    baseTitle: baseTitle,
+                                    originalName: originalName,
+                                    context: context)
+    }
+
+    private static func importEPUB(url: URL,
+                                   bookID: UUID,
+                                   baseTitle: String,
+                                   originalName: String,
+                                   context: ModelContext) async throws -> (book: Book, isNew: Bool) {
+        let destination = BookFileStore.destinationURL(bookID: bookID, format: .epub)
+        let hash = try await Task.detached(priority: .userInitiated) { () throws -> String in
+            guard try Self.copyFile(from: url, to: destination) else {
+                throw BookDocumentError.corruptedFile("无法读取文件")
+            }
+            return try Self.sha256(of: destination)
+        }.value
+
+        if let existing = try existingBook(withHash: hash, context: context) {
             try? FileManager.default.removeItem(at: destination)
             return (existing, false)
         }
 
-        let baseTitle = url.deletingPathExtension().lastPathComponent
         do {
-            let book: Book
-            switch format {
-            case .txt:
-                book = try buildTXTBook(bookID: bookID,
-                                        fileURL: destination,
-                                        title: baseTitle,
-                                        originalName: url.lastPathComponent)
-            case .epub:
-                book = try buildEPUBBook(bookID: bookID,
-                                         fileURL: destination,
-                                         title: baseTitle,
-                                         originalName: url.lastPathComponent)
+            let document = try EPUBDocument(bookID: bookID,
+                                            url: destination,
+                                            fallbackTitle: baseTitle,
+                                            fallbackAuthor: "")
+            var coverName: String?
+            if let coverData = document.coverImageData {
+                coverName = BookFileStore.saveCoverData(coverData, bookID: bookID)
             }
-            book.contentHash = contentHash
+            if coverName == nil {
+                coverName = CoverFactory.saveGeneratedCover(title: document.displayTitle,
+                                                            author: document.metadata.author,
+                                                            bookID: bookID)
+            }
+            let book = Book(id: bookID,
+                            title: document.displayTitle,
+                            author: document.metadata.author,
+                            publisher: document.metadata.publisher,
+                            fileName: originalName,
+                            storedFileName: destination.lastPathComponent,
+                            format: .epub,
+                            coverFileName: coverName,
+                            identifier: document.metadata.identifier,
+                            language: document.metadata.language,
+                            totalCharacterCount: document.totalCharacters,
+                            contentHash: hash)
             context.insert(book)
             try context.save()
             return (book, true)
@@ -107,8 +215,25 @@ enum BookImporter {
         return try context.fetch(descriptor).first
     }
 
+    // MARK: - 后台工具
+
+    /// 后缀不可靠时（无扩展名、扩展名大写、分享临时文件）按文件头判断格式。
+    private nonisolated static func sniffFormat(at url: URL, fallback: BookFormat?) throws -> BookFormat {
+        if let fallback { return fallback }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let head = (try? handle.read(upToCount: 4096)) ?? Data()
+        if head.count >= 4 {
+            let signature = [UInt8](head.prefix(4))
+            // EPUB 本质是 zip：PK\x03\x04
+            if signature == [0x50, 0x4B, 0x03, 0x04] { return .epub }
+        }
+        if !head.isEmpty { return .txt }
+        throw BookDocumentError.corruptedFile("无法识别的文件格式，仅支持 TXT 与 EPUB")
+    }
+
     /// 分块计算 SHA-256，避免大文件一次性载入内存。
-    private static func sha256(of url: URL) throws -> String {
+    private nonisolated static func sha256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
@@ -119,60 +244,7 @@ enum BookImporter {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func buildTXTBook(bookID: UUID,
-                                     fileURL: URL,
-                                     title: String,
-                                     originalName: String) throws -> Book {
-        guard let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else {
-            throw BookDocumentError.fileNotFound
-        }
-        let index = try TXTIndexer.index(data: data)
-        TXTIndexStore.save(index, bookID: bookID)
-        let coverName = CoverFactory.saveGeneratedCover(title: title, author: "", bookID: bookID)
-        return Book(id: bookID,
-                    title: title,
-                    author: "",
-                    publisher: "",
-                    fileName: originalName,
-                    storedFileName: fileURL.lastPathComponent,
-                    format: .txt,
-                    coverFileName: coverName,
-                    identifier: "",
-                    language: "",
-                    totalCharacterCount: index.totalCharacters)
-    }
-
-    private static func buildEPUBBook(bookID: UUID,
-                                      fileURL: URL,
-                                      title: String,
-                                      originalName: String) throws -> Book {
-        let document = try EPUBDocument(bookID: bookID,
-                                        url: fileURL,
-                                        fallbackTitle: title,
-                                        fallbackAuthor: "")
-        var coverName: String?
-        if let coverData = document.coverImageData {
-            coverName = BookFileStore.saveCoverData(coverData, bookID: bookID)
-        }
-        if coverName == nil {
-            coverName = CoverFactory.saveGeneratedCover(title: document.displayTitle,
-                                                        author: document.metadata.author,
-                                                        bookID: bookID)
-        }
-        return Book(id: bookID,
-                    title: document.displayTitle,
-                    author: document.metadata.author,
-                    publisher: document.metadata.publisher,
-                    fileName: originalName,
-                    storedFileName: fileURL.lastPathComponent,
-                    format: .epub,
-                    coverFileName: coverName,
-                    identifier: document.metadata.identifier,
-                    language: document.metadata.language,
-                    totalCharacterCount: document.totalCharacters)
-    }
-
-    private static func copyFile(from source: URL, to destination: URL) throws -> Bool {
+    private nonisolated static func copyFile(from source: URL, to destination: URL) throws -> Bool {
         let manager = FileManager.default
         if manager.fileExists(atPath: destination.path) {
             try? manager.removeItem(at: destination)
