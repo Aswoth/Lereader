@@ -92,15 +92,20 @@ struct ReaderSettingsSheet: View {
             case .success(let urls):
                 guard let url = urls.first else { return }
                 if fontRegistry.importFont(from: url) {
-                    if let entry = fontRegistry.fonts.last {
+                    if let entry = fontRegistry.fonts.last,
+                       let family = fontRegistry.family(for: entry),
+                       let face = fontRegistry.representativeFace(for: family) {
                         vm.applySettings { settings in
                             settings.fontID = .custom
-                            settings.customFontPostScriptName = entry.postScriptName
+                            settings.customFontPostScriptName = face.postScriptName
                         }
+                        fontImportMessage = "字体已导入并应用（\(family.weightSummary)）"
+                    } else {
+                        fontImportMessage = "字体已导入"
                     }
-                    fontImportMessage = "字体已导入并应用"
                 } else {
-                    fontImportMessage = "字体导入失败，请检查文件是否有效"
+                    fontImportMessage = fontRegistry.lastImportError
+                        ?? "字体导入失败，请检查文件是否有效"
                 }
             case .failure:
                 fontImportMessage = "无法读取字体文件"
@@ -166,10 +171,8 @@ struct ReaderSettingsSheet: View {
                         ForEach(ReaderFontStyle.selectablePresets) { font in
                             fontChip(font)
                         }
-                        if !fontRegistry.fonts.isEmpty {
-                            ForEach(fontRegistry.fonts) { entry in
-                                customFontChip(entry)
-                            }
+                        ForEach(fontRegistry.families) { family in
+                            customFontChip(family)
                         }
                         Button {
                             showFontImporter = true
@@ -229,6 +232,13 @@ struct ReaderSettingsSheet: View {
                 }
 
                 sliderRow(title: "字重", value: liveBinding(\.fontWeight), range: -0.4...0.8, valueText: fontWeightText)
+                if let hint = customWeightHint {
+                    Text(hint)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             section("段落") {
@@ -361,20 +371,31 @@ struct ReaderSettingsSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func customFontChip(_ entry: FontRegistry.FontEntry) -> some View {
-        let selected = vm.settings.fontID == .custom && vm.settings.customFontPostScriptName == entry.postScriptName
+    /// 自定义字体按字族展示一张芯片；字重由下方滑块控制，渲染时再挑具体字面。
+    private func customFontChip(_ family: FontFamilyInfo) -> some View {
+        let face = fontRegistry.representativeFace(for: family)
+        let postScript = face?.postScriptName ?? family.faces.first?.postScriptName
+        let selected = vm.settings.fontID == .custom &&
+            vm.settings.customFontPostScriptName.map { name in
+                family.faces.contains { $0.postScriptName == name }
+            } ?? false
         return Button {
             vm.applySettings {
                 $0.fontID = .custom
-                $0.customFontPostScriptName = entry.postScriptName
+                $0.customFontPostScriptName = postScript
             }
         } label: {
             VStack(spacing: 3) {
                 Text("字")
-                    .font(Font(fontRegistry.font(for: entry, size: 17) as CTFont))
-                Text(entry.name)
+                    .font(Font(FontProvider.customFace(
+                        postScriptName: postScript,
+                        size: 17,
+                        weight: UIFont.Weight(rawValue: CGFloat(vm.settings.fontWeight))
+                    ) as CTFont))
+                Text(family.name)
                     .font(.system(size: 10))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
             .frame(width: 58, height: 54)
             .background(
@@ -388,6 +409,23 @@ struct ReaderSettingsSheet: View {
             .foregroundStyle(selected ? vm.accent : Color.primary)
         }
         .buttonStyle(.plain)
+    }
+
+    /// 当前自定义字体的真实字重情况：单字面字体如实说明加粗是合成的。
+    private var customWeightHint: String? {
+        guard vm.settings.fontID == .custom,
+              let name = vm.settings.customFontPostScriptName,
+              let family = fontRegistry.families.first(where: { family in
+                  family.faces.contains { $0.postScriptName == name }
+              })
+        else { return nil }
+        if family.isVariable {
+            return "\(family.name)：可变字重 \(family.weightSummary)，滑块直接驱动变体轴，超出范围按上下限截断"
+        }
+        if family.isSingleFace {
+            return "\(family.name)：\(family.weightSummary)，调粗会变粗但字面仍是同一个，调细无效"
+        }
+        return "\(family.name)：\(family.weightSummary)，滑块在真实字面之间切换，超出最粗时补少量合成"
     }
 
     private func settingsWithFont(_ font: ReaderFontStyle) -> ReadingSettings {
@@ -653,18 +691,21 @@ struct ReaderSettingsSheet: View {
                                     scheduleCommit()
                                 }
                             }
-                            ForEach(fontRegistry.fonts) { entry in
-                                titleFontChip(entry.name,
+                            ForEach(fontRegistry.families) { family in
+                                let face = fontRegistry.representativeFace(for: family)
+                                titleFontChip(family.name,
                                               selected: !vm.settings.chapterTitle.followsBodyFont &&
                                               vm.settings.chapterTitle.resolvedTitleFontID == .custom &&
-                                              vm.settings.chapterTitle.titleCustomFontPostScriptName == entry.postScriptName,
+                                              (vm.settings.chapterTitle.titleCustomFontPostScriptName.map { name in
+                                                  family.faces.contains { $0.postScriptName == name }
+                                              } ?? false),
                                               previewFont: FontProvider.font(fontID: .custom,
-                                                                             customFontPostScriptName: entry.postScriptName,
+                                                                             customFontPostScriptName: face?.postScriptName,
                                                                              size: 13,
                                                                              weight: vm.settings.chapterTitle.fontWeight.uiWeight)) {
                                     vm.settings.chapterTitle.followsBodyFont = false
                                     vm.settings.chapterTitle.titleFontID = .custom
-                                    vm.settings.chapterTitle.titleCustomFontPostScriptName = entry.postScriptName
+                                    vm.settings.chapterTitle.titleCustomFontPostScriptName = face?.postScriptName
                                     scheduleCommit()
                                 }
                             }
@@ -766,8 +807,10 @@ struct ReaderSettingsSheet: View {
             return "系统默认"
         case .custom:
             if let name = title.titleCustomFontPostScriptName,
-               let entry = fontRegistry.fonts.first(where: { $0.postScriptName == name }) {
-                return entry.name
+               let family = fontRegistry.families.first(where: { family in
+                   family.faces.contains { $0.postScriptName == name }
+               }) {
+                return family.name
             }
             return "字体已缺失，已回退系统"
         default:

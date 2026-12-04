@@ -1,13 +1,16 @@
 import SwiftUI
 
 /// 字体管理：与阅读设置共用 `FontRegistry`，负责导入、预览、删除与默认字体设置。
+///
+/// 展示单位是「字族」而不是「文件」：一个 TTC 或一组同族文件会归并成一行，
+/// 并如实列出字体里真实存在的字重（独立字面 / 可变轴），不凭文件名臆造。
 struct FontManagementView: View {
     @EnvironmentObject private var appSettings: AppSettings
     @ObservedObject private var fontRegistry = FontRegistry.shared
 
     @State private var showImporter = false
     @State private var message: String?
-    @State private var deleteTarget: FontRegistry.FontEntry?
+    @State private var deleteTarget: FontFamilyInfo?
 
     private var presetFonts: [ReaderFontStyle] {
         ReaderFontStyle.selectablePresets
@@ -16,10 +19,14 @@ struct FontManagementView: View {
     /// 强调色跟随「外观 → 主题色」。
     private var accent: Color { Color(hex: appSettings.appAccentHex) }
 
+    private var families: [FontFamilyInfo] {
+        fontRegistry.families
+    }
+
     var body: some View {
         List {
             Section {
-                if fontRegistry.fonts.isEmpty {
+                if families.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("还没有导入字体")
                             .font(.system(size: 14, weight: .medium))
@@ -29,14 +36,14 @@ struct FontManagementView: View {
                     }
                     .padding(.vertical, 4)
                 } else {
-                    ForEach(fontRegistry.fonts) { entry in
-                        importedRow(entry)
+                    ForEach(families) { family in
+                        importedRow(family)
                     }
                 }
             } header: {
                 Text("已导入字体")
             } footer: {
-                Text("左滑删除字体；删除正在使用的字体会自动恢复系统字体，不会导致阅读器崩溃。")
+                Text("按字族归并显示，并列出字体文件里真实存在的字重。单字面字体的加粗由系统合成，不是独立字重文件。左滑删除字族，删除正在使用的字体会自动恢复系统字体。")
             }
 
             Section {
@@ -71,7 +78,8 @@ struct FontManagementView: View {
                 if fontRegistry.importFont(from: url) {
                     message = "字体已导入，可在阅读设置或本页设为默认阅读字体。"
                 } else {
-                    message = "字体导入失败，请确认文件为有效的 TTF/OTF 字体。"
+                    message = fontRegistry.lastImportError
+                        ?? "字体导入失败，请确认文件为有效的 TTF/OTF 字体。"
                 }
             case .failure(let error):
                 message = "无法读取字体文件：\(error.localizedDescription)"
@@ -88,12 +96,12 @@ struct FontManagementView: View {
                                                  set: { if !$0 { deleteTarget = nil } }),
                             titleVisibility: .visible) {
             Button("删除", role: .destructive) {
-                if let entry = deleteTarget { delete(entry) }
+                if let family = deleteTarget { delete(family) }
                 deleteTarget = nil
             }
             Button("取消", role: .cancel) { deleteTarget = nil }
         } message: {
-            if let entry = deleteTarget, isCurrent(entry) {
+            if let family = deleteTarget, isCurrent(family) {
                 Text("该字体正在作为默认阅读字体，删除后将自动恢复系统字体。")
             } else {
                 Text("字体文件会从本机删除，此操作不可撤销。")
@@ -101,14 +109,18 @@ struct FontManagementView: View {
         }
     }
 
-    private func importedRow(_ entry: FontRegistry.FontEntry) -> some View {
-        HStack(spacing: 12) {
+    /// 已导入字族：展示真实字重情况，预览按当前字重渲染。
+    private func importedRow(_ family: FontFamilyInfo) -> some View {
+        let face = fontRegistry.representativeFace(for: family)
+        let postScript = face?.postScriptName ?? family.faces.first?.postScriptName ?? ""
+        let current = isCurrent(family)
+        return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Text(entry.name)
+                    Text(family.name)
                         .font(.system(size: 15, weight: .medium))
                         .lineLimit(1)
-                    if isCurrent(entry) {
+                    if current {
                         Text("使用中")
                             .font(.system(size: 9, weight: .semibold))
                             .padding(.horizontal, 6)
@@ -118,11 +130,15 @@ struct FontManagementView: View {
                     }
                 }
                 Text("天地玄黄，宇宙洪荒。字体预览 Aa 123")
-                    .font(.custom(entry.postScriptName, size: 17))
+                    .font(Font(FontProvider.customFace(
+                        postScriptName: postScript,
+                        size: 17,
+                        weight: UIFont.Weight(rawValue: CGFloat(appSettings.defaults.fontWeight))
+                    ) as CTFont))
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
-                Text(entry.postScriptName)
-                    .font(.system(size: 10, design: .monospaced))
+                Text(family.weightSummary)
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
@@ -130,22 +146,22 @@ struct FontManagementView: View {
             Spacer(minLength: 6)
 
             Button {
-                apply(fontID: .custom, postScript: entry.postScriptName)
+                apply(family: family)
             } label: {
-                Text(isCurrent(entry) ? "已默认" : "设为默认")
+                Text(current ? "已默认" : "设为默认")
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(isCurrent(entry) ? accent.opacity(0.12) : Color.primary.opacity(0.06),
+                    .background(current ? accent.opacity(0.12) : Color.primary.opacity(0.06),
                                 in: Capsule())
-                    .foregroundStyle(isCurrent(entry) ? accent : Color.primary)
+                    .foregroundStyle(current ? accent : Color.primary)
             }
             .buttonStyle(.plain)
         }
         .padding(.vertical, 3)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
-                deleteTarget = entry
+                deleteTarget = family
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -180,9 +196,10 @@ struct FontManagementView: View {
         .buttonStyle(.plain)
     }
 
-    private func isCurrent(_ entry: FontRegistry.FontEntry) -> Bool {
-        appSettings.defaults.fontID == .custom &&
-        appSettings.defaults.customFontPostScriptName == entry.postScriptName
+    private func isCurrent(_ family: FontFamilyInfo) -> Bool {
+        guard appSettings.defaults.fontID == .custom,
+              let selected = appSettings.defaults.customFontPostScriptName else { return false }
+        return family.faces.contains { $0.postScriptName == selected }
     }
 
     private func isAvailable(_ font: ReaderFontStyle) -> Bool {
@@ -196,22 +213,32 @@ struct FontManagementView: View {
         appSettings.defaults.customFontPostScriptName = postScript
     }
 
-    private func delete(_ entry: FontRegistry.FontEntry) {
+    /// 选择字族时保存「代表字面」，具体字面在渲染时按用户选的字重再挑。
+    private func apply(family: FontFamilyInfo) {
+        let face = fontRegistry.representativeFace(for: family)
+        apply(fontID: .custom, postScript: face?.postScriptName ?? family.faces.first?.postScriptName)
+    }
+
+    private func delete(_ family: FontFamilyInfo) {
         var affected = false
-        if isCurrent(entry) {
+        if isCurrent(family) {
             appSettings.defaults.fontID = .system
             appSettings.defaults.customFontPostScriptName = nil
             affected = true
         }
+        let names = Set(family.faces.map(\.postScriptName))
         let title = appSettings.defaults.chapterTitle
         if !title.followsBodyFont,
            title.resolvedTitleFontID == .custom,
-           title.titleCustomFontPostScriptName == entry.postScriptName {
+           let titleName = title.titleCustomFontPostScriptName,
+           names.contains(titleName) {
             appSettings.defaults.chapterTitle.followsBodyFont = true
             appSettings.defaults.chapterTitle.titleCustomFontPostScriptName = nil
             affected = true
         }
-        fontRegistry.removeFont(entry)
+        for entry in fontRegistry.fonts where names.contains(entry.postScriptName) {
+            fontRegistry.removeFont(entry)
+        }
         message = affected
             ? "字体已删除，正在使用该字体的正文或标题已自动恢复为系统 / 跟随正文字体。"
             : "字体已删除。"

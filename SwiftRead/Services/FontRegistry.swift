@@ -39,12 +39,15 @@ final class FontRegistry: ObservableObject {
     @Published private(set) var fonts: [FontEntry] = []
 
     private let storageKey = "swiftread.customFonts"
+    /// 最近一次导入失败的具体原因，供字体管理页展示（而不是统一一句「导入失败」）。
+    private(set) var lastImportError: String?
     private var loaded = false
 
     func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
         registerAll()
+        FontFaceCatalog.shared.reload()
         if let data = UserDefaults.standard.data(forKey: storageKey),
            let list = try? JSONDecoder().decode([FontEntry].self, from: data) {
             fonts = list
@@ -81,8 +84,14 @@ final class FontRegistry: ObservableObject {
             return false
         }
         let name = displayName(for: destination) ?? url.deletingPathExtension().lastPathComponent
-        guard let postScript = postScriptName(for: destination),
-              UIFont(name: postScript, size: 12) != nil else {
+        guard let postScript = postScriptName(for: destination) else {
+            lastImportError = "读不到字体的 PostScript 名称，文件可能已损坏"
+            if !isSameFile { try? FileManager.default.removeItem(at: destination) }
+            return false
+        }
+        FontFaceCatalog.shared.reload()
+        guard UIFont(name: postScript, size: 12) != nil else {
+            lastImportError = "字体已注册但系统取不到字面（\(postScript)），可能是不受支持的格式"
             if !isSameFile { try? FileManager.default.removeItem(at: destination) }
             return false
         }
@@ -90,6 +99,8 @@ final class FontRegistry: ObservableObject {
             fonts.append(FontEntry(name: name, postScriptName: postScript))
             persist()
         }
+        FontFaceCatalog.shared.reload()
+        objectWillChange.send()
         return true
     }
 
@@ -100,6 +111,29 @@ final class FontRegistry: ObservableObject {
             .first(where: { postScriptName(for: $0) == entry.postScriptName }) {
             try? FileManager.default.removeItem(at: file)
         }
+        FontFaceCatalog.shared.reload()
+        objectWillChange.send()
+    }
+
+    // MARK: - 字面信息
+
+    /// 已导入字体按字族归并后的真实能力（字面、字重、可变轴）。
+    var families: [FontFamilyInfo] {
+        FontFaceCatalog.shared.ensureLoaded()
+        return FontFaceCatalog.shared.families()
+    }
+
+    /// 某个已导入文件所属的字族。
+    func family(for entry: FontEntry) -> FontFamilyInfo? {
+        FontFaceCatalog.shared.family(forPostScript: entry.postScriptName)
+    }
+
+    /// 字族中作为「选中代表」的字面：优先 Regular，其次最接近 400 的。
+    func representativeFace(for family: FontFamilyInfo) -> FontFaceInfo? {
+        let upright = family.faces.filter { !$0.isItalic }
+        let pool = upright.isEmpty ? family.faces : upright
+        return pool.first { $0.weightClass == 400 }
+            ?? pool.min { abs($0.weightClass - 400) < abs($1.weightClass - 400) }
     }
 
     func font(for entry: FontEntry, size: CGFloat) -> UIFont {
@@ -116,13 +150,17 @@ final class FontRegistry: ObservableObject {
     private func register(url: URL) -> Bool {
         var error: Unmanaged<CFError>?
         let success = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
-        if !success, let error = error?.takeRetainedValue() {
-            let code = CFErrorGetCode(error)
-            // 已注册过的字体也视为成功
-            if code == 105 { return true }
-            return false
+        guard !success, let error = error?.takeRetainedValue() else { return success }
+        let code = CFErrorGetCode(error)
+        // 已注册 / 系统已有同名同 PS 名的字体：只要系统能取到字面就算可用，
+        // 不要因为「重复注册」把一份本来能用的字体判成导入失败。
+        if [104, 105, 305].contains(code),
+           let postScript = postScriptName(for: url),
+           UIFont(name: postScript, size: 12) != nil {
+            return true
         }
-        return success
+        lastImportError = "系统拒绝注册该字体（错误码 \(code)）：\(CFErrorCopyDescription(error) as String? ?? "未知原因")"
+        return false
     }
 
     private func postScriptName(for url: URL) -> String? {
