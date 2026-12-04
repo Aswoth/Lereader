@@ -2,64 +2,12 @@ import Foundation
 import UIKit
 import CoreText
 
-// MARK: - 字重刻度
+// MARK: - UIFont 字重换算
 
-/// CoreText 的字重 trait（-1 … 1）与 CSS/OpenType 的 100 … 900 刻度之间的换算。
-///
-/// 这两套刻度常被混用：`UIFont.Weight` 用的是 trait 空间，字体文件里的 `wght` 轴用的是 100…900。
-/// 所有「按字重挑字面」的判断都必须先落到同一套刻度上，否则 Regular 会被当成 Bold。
-enum FontWeightScale {
-    /// Apple 在 CTFontTraits.h 里给出的标准锚点（trait → 100…900）。
-    private static let anchors: [(trait: Double, weightClass: Double)] = [
-        (-0.8, 100), (-0.6, 200), (-0.4, 300), (0.0, 400),
-        (0.23, 500), (0.3, 600), (0.4, 700), (0.56, 800), (0.62, 900)
-    ]
-
-    static func weightClass(forTrait trait: Double) -> Int {
-        let clamped = min(max(trait, -0.8), 0.62)
-        for index in 1..<anchors.count {
-            let lower = anchors[index - 1]
-            let upper = anchors[index]
-            if clamped <= upper.trait {
-                let span = upper.trait - lower.trait
-                let ratio = span <= 0 ? 0 : (clamped - lower.trait) / span
-                return Int((lower.weightClass + (upper.weightClass - lower.weightClass) * ratio).rounded())
-            }
-        }
-        return 900
-    }
-
-    static func trait(forWeightClass weightClass: Int) -> Double {
-        let clamped = Double(min(max(weightClass, 100), 900))
-        for index in 1..<anchors.count {
-            let lower = anchors[index - 1]
-            let upper = anchors[index]
-            if clamped <= upper.weightClass {
-                let span = upper.weightClass - lower.weightClass
-                let ratio = span <= 0 ? 0 : (clamped - lower.weightClass) / span
-                return lower.trait + (upper.trait - lower.trait) * ratio
-            }
-        }
-        return 0.62
-    }
-
+extension FontWeightScale {
+    /// `UIFont.Weight` 与 CoreText 的 trait 是同一套刻度，这里只做类型转换。
     static func weightClass(for weight: UIFont.Weight) -> Int {
         weightClass(forTrait: Double(weight.rawValue))
-    }
-
-    /// 刻度 → 人类可读名称（只用于说明文字，不参与匹配）。
-    static func name(forWeightClass weightClass: Int) -> String {
-        switch weightClass {
-        case ..<150: return "Thin"
-        case ..<250: return "ExtraLight"
-        case ..<350: return "Light"
-        case ..<450: return "Regular"
-        case ..<550: return "Medium"
-        case ..<650: return "Semibold"
-        case ..<750: return "Bold"
-        case ..<850: return "Heavy"
-        default: return "Black"
-        }
     }
 }
 
@@ -315,7 +263,8 @@ final class FontFaceCatalog {
 
         // 1) 可变字体：直接用 wght 轴连续调节，值夹到字体声明范围。
         if let axis = family?.weightAxis {
-            let value = min(max(Double(targetClass), axis.minimum), axis.maximum)
+            let value = FontWeightAxisRange(minimum: axis.minimum, maximum: axis.maximum)
+                .clamp(weightClass: targetClass)
             if let varied = makeVariedFont(base: base, size: size, axis: axis, value: value, italic: italic) {
                 font = varied
                 mechanism = .variationAxis
@@ -325,15 +274,12 @@ final class FontFaceCatalog {
 
         // 2) 静态字体：在同族真实字面里挑最接近的。
         if mechanism != .variationAxis {
-            let candidates = (family?.faces ?? []).filter { $0.isItalic == italic }
-            let pool = candidates.isEmpty ? (family?.faces ?? []) : candidates
-            if let best = pool.min(by: { lhs, rhs in
-                let dl = abs(lhs.weightClass - targetClass)
-                let dr = abs(rhs.weightClass - targetClass)
-                if dl != dr { return dl < dr }
-                // 距离相同优先更粗的，避免「要 Bold 给 Regular」。
-                return lhs.weightClass > rhs.weightClass
-            }) {
+            let faces = family?.faces ?? []
+            if let index = FontFaceSelection.bestIndex(targetClass: targetClass,
+                                                       weights: faces.map(\.weightClass),
+                                                       italicFlags: faces.map(\.isItalic),
+                                                       requestItalic: italic) {
+                let best = faces[index]
                 effectiveClass = best.weightClass
                 if best.postScriptName != postScriptName,
                    let picked = UIFont(name: best.postScriptName, size: size) {
@@ -345,10 +291,10 @@ final class FontFaceCatalog {
 
         // 3) 目标比现有最粗字面明显更粗时，才补合成加粗，并如实标注。
         var stroke: Double = 0
-        let gap = targetClass - effectiveClass
-        if mechanism != .variationAxis, gap >= 50 {
-            stroke = min(4.0, 0.6 + Double(gap) / 100.0 * 0.95)
-            mechanism = .synthetic
+        if mechanism != .variationAxis {
+            stroke = FontSyntheticWeight.stroke(targetClass: targetClass,
+                                                effectiveClass: effectiveClass)
+            if stroke > 0 { mechanism = .synthetic }
         }
 
         let resolution = FontResolution(font: font,

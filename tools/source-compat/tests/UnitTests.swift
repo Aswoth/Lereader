@@ -1751,6 +1751,99 @@ struct UnitTests {
         check("重复刷新被拦截", "\(gateResults.1)", "false")
         check("结束后可再次加锁", "\(gateResults.2)", "true")
 
+        // MARK: - 字体字重（M18-B1）
+
+        print("M18-B1 字体字重映射与字面选择")
+        // 1. trait ↔ 100…900 刻度：锚点必须精确，越界必须夹住。
+        check("trait 0 → 400", "\(FontWeightScale.weightClass(forTrait: 0))", "400")
+        check("trait 0.4 → 700", "\(FontWeightScale.weightClass(forTrait: 0.4))", "700")
+        check("trait -0.4 → 300", "\(FontWeightScale.weightClass(forTrait: -0.4))", "300")
+        check("trait 0.23 → 500", "\(FontWeightScale.weightClass(forTrait: 0.23))", "500")
+        check("trait 0.3 → 600", "\(FontWeightScale.weightClass(forTrait: 0.3))", "600")
+        check("trait 1.0 上界夹到 900", "\(FontWeightScale.weightClass(forTrait: 1.0))", "900")
+        check("trait -1.0 下界夹到 100", "\(FontWeightScale.weightClass(forTrait: -1.0))", "100")
+        check("400 → trait 0", String(format: "%.3f", FontWeightScale.trait(forWeightClass: 400)), "0.000")
+        check("700 → trait 0.4", String(format: "%.3f", FontWeightScale.trait(forWeightClass: 700)), "0.400")
+        check("900 → trait 0.62", String(format: "%.3f", FontWeightScale.trait(forWeightClass: 900)), "0.620")
+        check("刻度越界向下夹到 100", String(format: "%.3f", FontWeightScale.trait(forWeightClass: 40)), "-0.800")
+        check("刻度越界向上夹住", String(format: "%.3f", FontWeightScale.trait(forWeightClass: 1200)), "0.620")
+        check("600 往返一致", "\(FontWeightScale.weightClass(forTrait: FontWeightScale.trait(forWeightClass: 600)))", "600")
+        check("显示名 400 为 Regular", FontWeightScale.name(forWeightClass: 400), "Regular")
+        check("显示名 900 为 Black", FontWeightScale.name(forWeightClass: 900), "Black")
+
+        // 2. Variable Font 轴范围截断：超上限取上限、超下限取下限，范围内保持原值。
+        let latinAxis = FontWeightAxisRange(minimum: 400, maximum: 700)
+        check("轴内取值不变", String(format: "%.0f", latinAxis.clamp(weightClass: 550)), "550")
+        check("超上限截断到 700", String(format: "%.0f", latinAxis.clamp(weightClass: 900)), "700")
+        check("超下限截断到 400", String(format: "%.0f", latinAxis.clamp(weightClass: 300)), "400")
+        check("边界值 700 保持", String(format: "%.0f", latinAxis.clamp(weightClass: 700)), "700")
+        let wideAxis = FontWeightAxisRange(minimum: 100, maximum: 900)
+        check("宽轴 900 可用", String(format: "%.0f", wideAxis.clamp(weightClass: 900)), "900")
+        let reversedAxis = FontWeightAxisRange(minimum: 700, maximum: 400)
+        check("轴范围反向时按大小取上界", String(format: "%.0f", reversedAxis.clamp(weightClass: 900)), "700")
+
+        // 3. 静态字体就近选字面；4. 距离相同时优先更粗。
+        let regularBold = [400, 700]
+        let upright = [false, false]
+        check("480 更接近 Regular",
+              "\(FontFaceSelection.bestIndex(targetClass: 480, weights: regularBold, italicFlags: upright, requestItalic: false) ?? -1)", "0")
+        check("600 更接近 Bold",
+              "\(FontFaceSelection.bestIndex(targetClass: 600, weights: regularBold, italicFlags: upright, requestItalic: false) ?? -1)", "1")
+        check("700 精确命中 Bold",
+              "\(FontFaceSelection.bestIndex(targetClass: 700, weights: regularBold, italicFlags: upright, requestItalic: false) ?? -1)", "1")
+        check("400 精确命中 Regular",
+              "\(FontFaceSelection.bestIndex(targetClass: 400, weights: regularBold, italicFlags: upright, requestItalic: false) ?? -1)", "0")
+        check("450 距离相同取更粗",
+              "\(FontFaceSelection.bestIndex(targetClass: 450, weights: [400, 500], italicFlags: [false, false], requestItalic: false) ?? -1)", "1")
+        check("400 两侧等距取更粗",
+              "\(FontFaceSelection.bestIndex(targetClass: 400, weights: [300, 500], italicFlags: [false, false], requestItalic: false) ?? -1)", "1")
+        check("单字面只有自己",
+              "\(FontFaceSelection.bestIndex(targetClass: 900, weights: [400], italicFlags: [false], requestItalic: false) ?? -1)", "0")
+        check("没有字面时返回空",
+              "\(FontFaceSelection.bestIndex(targetClass: 400, weights: [], italicFlags: [], requestItalic: false) == nil)", "true")
+        check("斜体请求命中斜体字面",
+              "\(FontFaceSelection.bestIndex(targetClass: 400, weights: [400, 400], italicFlags: [false, true], requestItalic: true) ?? -1)", "1")
+        check("无斜体字面时退回正体",
+              "\(FontFaceSelection.bestIndex(targetClass: 400, weights: [400], italicFlags: [false], requestItalic: true) ?? -1)", "0")
+
+        // 5. 单字面字体合成加粗的边界：差得太少不合成，越大越粗，且封顶。
+        check("无差距不合成", String(format: "%.2f", FontSyntheticWeight.stroke(targetClass: 400, effectiveClass: 400)), "0.00")
+        check("差距 49 不合成", String(format: "%.2f", FontSyntheticWeight.stroke(targetClass: 449, effectiveClass: 400)), "0.00")
+        let atThreshold = FontSyntheticWeight.stroke(targetClass: 450, effectiveClass: 400)
+        check("差距 50 开始合成", "\(atThreshold > 0)", "true")
+        let gap100 = FontSyntheticWeight.stroke(targetClass: 500, effectiveClass: 400)
+        let gap300 = FontSyntheticWeight.stroke(targetClass: 700, effectiveClass: 400)
+        check("差距越大越粗", "\(gap300 > gap100)", "true")
+        check("700 的合成量", String(format: "%.2f", gap300), "3.45")
+        check("合成封顶 4.0", String(format: "%.2f", FontSyntheticWeight.stroke(targetClass: 900, effectiveClass: 400)), "4.00")
+        check("比现有字面更细时不合成", String(format: "%.2f", FontSyntheticWeight.stroke(targetClass: 300, effectiveClass: 400)), "0.00")
+        check("多字面取到 Bold 后补少量合成",
+              String(format: "%.2f", FontSyntheticWeight.stroke(targetClass: 900, effectiveClass: 700)), "2.50")
+
+        // 6./7. 注册判定：305 要真的能取到同名字面才算可用。
+        let ok305 = FontRegistrationPolicy.outcome(errorCode: 305, filePostScript: "TsangerJinKai03-W04",
+                                                   resolvedPostScript: "TsangerJinKai03-W04")
+        check("305 且能取到同名字面 → 可用", "\(ok305 == .alreadyAvailable)", "true")
+        check("305 判定为可用", "\(ok305.isAccepted)", "true")
+        check("104 已注册 → 可用",
+              "\(FontRegistrationPolicy.outcome(errorCode: 104, filePostScript: "ArialMT", resolvedPostScript: "ArialMT").isAccepted)", "true")
+        check("105 已注册 → 可用",
+              "\(FontRegistrationPolicy.outcome(errorCode: 105, filePostScript: "ArialMT", resolvedPostScript: "ArialMT").isAccepted)", "true")
+        check("注册成功 → 可用",
+              "\(FontRegistrationPolicy.outcome(errorCode: nil, filePostScript: nil, resolvedPostScript: nil).isAccepted)", "true")
+        check("305 但系统取不到字面 → 失败",
+              "\(FontRegistrationPolicy.outcome(errorCode: 305, filePostScript: "Ghost-Font", resolvedPostScript: nil).isAccepted)", "false")
+        check("305 但取到的是别的字体 → 失败",
+              "\(FontRegistrationPolicy.outcome(errorCode: 305, filePostScript: "Ghost-Font", resolvedPostScript: "Helvetica").isAccepted)", "false")
+        check("305 但文件读不出 PS 名 → 失败",
+              "\(FontRegistrationPolicy.outcome(errorCode: 305, filePostScript: nil, resolvedPostScript: "ArialMT").isAccepted)", "false")
+        check("305 但文件 PS 名为空 → 失败",
+              "\(FontRegistrationPolicy.outcome(errorCode: 305, filePostScript: "", resolvedPostScript: "").isAccepted)", "false")
+        check("非法字体数据 102 → 失败",
+              "\(FontRegistrationPolicy.outcome(errorCode: 102, filePostScript: "X", resolvedPostScript: "X").isAccepted)", "false")
+        check("失败结果不是可用",
+              "\(FontRegistrationPolicy.outcome(errorCode: 102, filePostScript: "X", resolvedPostScript: "X") == .rejected(code: 102))", "true")
+
         check("末尾追加不算乱序",
               "\(RemoteCatalogDiff.longestIncreasingSubsequence([0, 1, 2, 3]).count)", "4")
         check("交换两章只有一个乱序项",

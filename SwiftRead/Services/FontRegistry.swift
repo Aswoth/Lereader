@@ -150,16 +150,21 @@ final class FontRegistry: ObservableObject {
     private func register(url: URL) -> Bool {
         var error: Unmanaged<CFError>?
         let success = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
-        guard !success, let error = error?.takeRetainedValue() else { return success }
-        let code = CFErrorGetCode(error)
-        // 已注册 / 系统已有同名同 PS 名的字体：只要系统能取到字面就算可用，
-        // 不要因为「重复注册」把一份本来能用的字体判成导入失败。
-        if [104, 105, 305].contains(code),
-           let postScript = postScriptName(for: url),
-           UIFont(name: postScript, size: 12) != nil {
-            return true
-        }
-        lastImportError = "系统拒绝注册该字体（错误码 \(code)）：\(CFErrorCopyDescription(error) as String? ?? "未知原因")"
+        if success { return true }
+
+        let failure = error?.takeRetainedValue()
+        let code = failure.map { CFErrorGetCode($0) }
+        // 「重复注册」只有在系统能取到同名字面时才算可用；
+        // 取不到、或取到的不是同一份字体，都必须按失败处理，不能误报导入成功。
+        let filePostScript = postScriptName(for: url)
+        let resolved = filePostScript.flatMap { UIFont(name: $0, size: 12)?.fontName }
+        let outcome = FontRegistrationPolicy.outcome(errorCode: code,
+                                                     filePostScript: filePostScript,
+                                                     resolvedPostScript: resolved)
+        if outcome.isAccepted { return true }
+
+        let detail = failure.map { CFErrorCopyDescription($0) as String? ?? "" } ?? ""
+        lastImportError = "系统拒绝注册该字体（错误码 \(code.map(String.init) ?? "-")）\(detail.isEmpty ? "" : "：\(detail)")"
         return false
     }
 
