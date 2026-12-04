@@ -18,6 +18,12 @@ struct BookListRow: View {
         min(max(book.totalProgress, 0), 1)
     }
 
+    /// 远程书籍的来源书源是否已被删除（或地址已不匹配）。
+    private var remoteSourceMissing: Bool {
+        guard book.isRemote, let link = book.remoteLink else { return false }
+        return link.source(in: BookSourceStore.shared.sources) == nil
+    }
+
     private var percentText: String {
         "\(Int((progress * 100).rounded()))%"
     }
@@ -94,6 +100,14 @@ struct BookListRow: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+
+                if remoteSourceMissing {
+                    // 书源被删除后书籍仍保留，但必须让用户知道为什么打不开。
+                    Text("书源已删除，重新导入书源后即可继续阅读")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.orange)
+                        .lineLimit(1)
+                }
 
                 Text(currentChapterText)
                     .font(.system(size: 11.5))

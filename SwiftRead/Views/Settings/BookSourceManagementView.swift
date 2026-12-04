@@ -1,8 +1,10 @@
 import SwiftUI
+import SwiftData
 import UniformTypeIdentifiers
 
-/// 书源管理：列表、搜索、启用禁用、编辑、删除、四种导入入口。
+/// 书源管理：列表、搜索、启用禁用、编辑、删除、导入与导出。
 struct BookSourceManagementView: View {
+    @Environment(\.modelContext) private var context
     @EnvironmentObject private var appSettings: AppSettings
     @StateObject private var store = BookSourceStore.shared
     @StateObject private var importer = BookSourceImporter.shared
@@ -14,6 +16,10 @@ struct BookSourceManagementView: View {
     @State private var detailSource: BookSource?
     @State private var editingSource: BookSource?
     @State private var deleteTarget: BookSource?
+    @State private var exportDocument: BookSourceArchiveDocument?
+    @State private var showExporter = false
+    @State private var exportMessage: String?
+    @State private var exportFilename = "闲阅书源"
 
     private var accent: Color { Color(hex: appSettings.appAccentHex) }
 
@@ -80,6 +86,28 @@ struct BookSourceManagementView: View {
                 }
                 .accessibilityLabel("导入书源")
             }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        export(sources: store.sources)
+                    } label: {
+                        Label("导出全部（\(store.sources.count)）", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(store.sources.isEmpty)
+
+                    if !searchText.isEmpty {
+                        Button {
+                            export(sources: filtered)
+                        } label: {
+                            Label("导出当前筛选（\(filtered.count)）", systemImage: "line.3.horizontal.decrease.circle")
+                        }
+                        .disabled(filtered.isEmpty)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("书源导出")
+            }
         }
         .fileImporter(isPresented: $showFileImporter,
                       allowedContentTypes: [.json],
@@ -112,7 +140,43 @@ struct BookSourceManagementView: View {
             }
             Button("取消", role: .cancel) { deleteTarget = nil }
         } message: { source in
-            Text("将从列表中移除《\(source.name)》，不会影响已加入书架的书。")
+            Text(BookSourceMaintenance.deletionMessage(for: source,
+                                                      remoteBookCount: RemoteShelfService.count(sourceURL: source.sourceURL,
+                                                                                                context: context)))
+        }
+        .fileExporter(isPresented: $showExporter,
+                      document: exportDocument,
+                      contentType: .json,
+                      defaultFilename: exportFilename) { result in
+            switch result {
+            case .success:
+                exportMessage = "已导出 \(exportFilename)。导出的 JSON 可以重新导入。"
+            case .failure(let error):
+                exportMessage = "导出失败：\(error.localizedDescription)"
+            }
+        }
+        .alert("提示", isPresented: Binding(get: { exportMessage != nil },
+                                          set: { if !$0 { exportMessage = nil } })) {
+            Button("好") { exportMessage = nil }
+        } message: {
+            Text(exportMessage ?? "")
+        }
+    }
+
+    // MARK: - 导出
+
+    private func export(sources: [BookSource]) {
+        guard !sources.isEmpty else {
+            exportMessage = "没有可导出的书源。"
+            return
+        }
+        do {
+            let data = try BookSourceMaintenance.exportData(sources: sources)
+            exportFilename = BookSourceMaintenance.exportFilename(sources: sources)
+            exportDocument = BookSourceArchiveDocument(data: data)
+            showExporter = true
+        } catch {
+            exportMessage = error.localizedDescription
         }
     }
 
@@ -262,13 +326,23 @@ struct BookSourceManagementView: View {
                 Label("编辑", systemImage: "pencil")
             }
             .tint(.orange)
+            Button {
+                export(sources: [source])
+            } label: {
+                Label("导出", systemImage: "square.and.arrow.up")
+            }
+            .tint(.blue)
         }
     }
 
     private func statusText(for source: BookSource) -> String {
-        if !source.enabled { return "已禁用 · 不会出现在发现页" }
-        if source.exploreURL.isEmpty { return "已启用 · 未配置发现规则" }
-        return "已启用 · 可浏览发现页"
+        let capabilities = BookSourceMaintenance.capabilities(of: source)
+        if !source.enabled { return "已禁用 · 不参与发现与搜索" }
+        var parts = ["已启用"]
+        if capabilities.hasExplore { parts.append("可浏览发现") }
+        if capabilities.canSearch { parts.append("可搜索") }
+        if parts.count == 1 { parts.append("未配置发现与搜索规则") }
+        return parts.joined(separator: " · ")
     }
 
     private func tag(_ text: String, color: Color) -> some View {
@@ -301,6 +375,7 @@ struct BookSourceManagementView: View {
 
 struct BookSourceEditView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
     @EnvironmentObject private var appSettings: AppSettings
     @StateObject private var store = BookSourceStore.shared
 
@@ -308,6 +383,7 @@ struct BookSourceEditView: View {
     @State private var name: String
     @State private var group: String
     @State private var url: String
+    @State private var errorMessage: String?
 
     init(source: BookSource) {
         self.source = source
@@ -331,6 +407,9 @@ struct BookSourceEditView: View {
                     Text("只允许修改名称、分组与地址；规则本身来自原始 JSON，不在这里编辑，避免破坏阅读 3.0 字段。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
+                    Text("修改地址时会同步更新书架里来自该书源的书籍，阅读进度不变。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("编辑书源")
@@ -340,18 +419,36 @@ struct BookSourceEditView: View {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        var updated = source
-                        updated.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.group = group.trimmingCharacters(in: .whitespacesAndNewlines)
-                        updated.sourceURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
-                        store.update(updated)
-                        dismiss()
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("保存") { save() }
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
+            }
+            .alert("无法保存", isPresented: Binding(get: { errorMessage != nil },
+                                                  set: { if !$0 { errorMessage = nil } })) {
+                Button("好") { errorMessage = nil }
+            } message: {
+                Text(errorMessage ?? "")
             }
         }
         .tint(Color(hex: appSettings.appAccentHex))
+    }
+
+    private func save() {
+        // 校验放在保存时而不是输入时，避免用户边打字边被报错打断。
+        if let problem = BookSourceMaintenance.editValidation(name: name,
+                                                              url: url,
+                                                              existing: store.sources,
+                                                              originalID: source.id) {
+            errorMessage = problem
+            return
+        }
+        var updated = source
+        updated.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.group = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.sourceURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        store.update(updated)
+        // 地址或名称变了，书架里的 RemoteBookLink 要跟着改，否则按 URL 兜底会失效。
+        RemoteShelfService.migrateLinks(from: source, to: updated, context: context)
+        dismiss()
     }
 }

@@ -17,6 +17,33 @@ enum RemoteShelfService {
         return all.first { $0.remoteLink?.shelfKey == target }
     }
 
+    /// 书架中来自某个书源的远程书籍数量，用于删除前的范围提示。
+    static func count(sourceURL: String, context: ModelContext) -> Int {
+        let descriptor = FetchDescriptor<Book>(predicate: #Predicate { $0.originRaw == "remote" })
+        let all = (try? context.fetch(descriptor)) ?? []
+        return all.filter { $0.remoteLink?.sourceURL == sourceURL }.count
+    }
+
+    /// 书源改了名称或地址后，同步书架里引用的来源信息。
+    ///
+    /// 只改写 `RemoteBookLink` 里的来源字段：书籍地址与阅读进度保持不变，章节正文
+    /// 会按新的「书源地址 + 书籍地址」缓存键重新取一次（旧缓存由缓存清理入口回收）。
+    /// 不改的话，按 `sourceURL` 兜底解析会全部失效。
+    static func migrateLinks(from old: BookSource, to new: BookSource, context: ModelContext) {
+        guard old.sourceURL != new.sourceURL || old.name != new.name else { return }
+        let descriptor = FetchDescriptor<Book>(predicate: #Predicate { $0.originRaw == "remote" })
+        let all = (try? context.fetch(descriptor)) ?? []
+        var changed = false
+        for book in all {
+            guard var link = book.remoteLink, link.sourceID == old.id else { continue }
+            link.sourceURL = new.sourceURL
+            link.sourceName = new.name
+            book.remoteLinkData = link.encoded()
+            changed = true
+        }
+        if changed { try? context.save() }
+    }
+
     @discardableResult
     static func add(book: RemoteBook,
                     detail: RemoteBookDetail?,

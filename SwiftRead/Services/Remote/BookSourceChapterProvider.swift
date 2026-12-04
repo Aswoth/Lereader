@@ -24,12 +24,7 @@ struct BookSourceChapterProvider: RemoteChapterProviding {
 enum RemoteSourceResolver {
     static func source(for link: RemoteBookLink) async -> BookSource? {
         await MainActor.run {
-            let store = BookSourceStore.shared
-            if let byID = store.source(id: link.sourceID), byID.sourceURL == link.sourceURL {
-                return byID
-            }
-            // 书源被重新导入后 ID 会变，按 URL 兜底，避免书架里的书全部失效。
-            return store.sources.first { $0.sourceURL == link.sourceURL }
+            link.source(in: BookSourceStore.shared.sources)
         }
     }
 }

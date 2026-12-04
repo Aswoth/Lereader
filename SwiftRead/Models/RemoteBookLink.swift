@@ -72,6 +72,17 @@ struct RemoteBookLink: Codable, Hashable {
 
     /// 书架去重键：同一书源下的同一本书只保留一条。
     var shelfKey: String { "\(sourceURL)#\(bookURL)" }
+
+    /// 在书源列表里找回来源书源。
+    ///
+    /// 书源被删除后重新导入会换 `id`，所以先按 ID 精确匹配，再按 `sourceURL` 兜底；
+    /// 两者都不命中说明书源已不存在，调用方应展示「书源已删除」而不是把它当本地书。
+    func source(in sources: [BookSource]) -> BookSource? {
+        if let byID = sources.first(where: { $0.id == sourceID }), byID.sourceURL == sourceURL {
+            return byID
+        }
+        return sources.first { $0.sourceURL == sourceURL }
+    }
 }
 
 /// 章节定位：目录刷新后优先按稳定 ID 找回上次读的那一章。

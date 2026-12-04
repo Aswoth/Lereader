@@ -100,12 +100,16 @@ final class BookSourceImporter: ObservableObject {
     }
 
     private func present(_ parsed: BookSourceImportPreview) {
+        // 整份文件没有一条可用书源时，直接说明原因，不让用户面对空预览。
+        if parsed.sources.allSatisfy({ !$0.isUsable }), let fatal = parsed.fatalError {
+            alert = ImportAlert(title: "没有可导入的书源", message: fatal)
+            statusText = ""
+            return
+        }
         var duplicateNames: [String] = []
         let existing = BookSourceStore.shared.existingKeys()
         for item in parsed.sources where item.isUsable {
-            let key = item.sourceURL.isEmpty
-                ? "name:" + item.name.lowercased()
-                : "url:" + item.sourceURL.lowercased()
+            let key = BookSourceMaintenance.key(url: item.sourceURL, name: item.name)
             if existing.contains(key) { duplicateNames.append(item.name) }
         }
         preview = BookSourceImportPreview(kind: parsed.kind,
@@ -119,10 +123,16 @@ final class BookSourceImporter: ObservableObject {
 
     // MARK: - 落库
 
-    /// 把预览中选中的书源写入仓库，返回新增数量。
+    /// 把预览中选中的书源写入仓库。
+    ///
+    /// 重复条目按用户选择的策略处理：跳过则保留本地版本，覆盖则替换定义但保留书源标识。
+    /// 无效条目不会进入 `selected`，但会计入结果，避免「导入 20 条只说成功 3 条」。
     @discardableResult
-    func commit(preview: BookSourceImportPreview, selected: Set<UUID>) -> Int {
+    func commit(preview: BookSourceImportPreview,
+                selected: Set<UUID>,
+                policy: BookSourceDuplicatePolicy = .skip) -> BookSourceImportOutcome {
         let items = preview.sources.filter { selected.contains($0.id) && $0.isUsable }
+        let invalid = preview.sources.filter { !$0.isUsable }.count
         let models = items.map { item in
             BookSource(id: UUID(),
                        name: item.name,
@@ -141,13 +151,16 @@ final class BookSourceImporter: ObservableObject {
                        collectionName: preview.kind == .collection ? preview.collectionName : nil,
                        rawJSON: item.rawJSON)
         }
-        let added = BookSourceStore.shared.add(models)
+        let outcome = BookSourceStore.shared.apply(candidates: models,
+                                                   policy: policy,
+                                                   invalidCount: invalid)
         self.preview = nil
-        let duplicateCount = items.count - added
-        var message = "已导入 \(added) 个书源。"
-        if duplicateCount > 0 { message += "跳过重复 \(duplicateCount) 个。" }
-        alert = ImportAlert(title: "导入完成", message: message)
-        return added
+        var message = outcome.summary
+        if outcome.replaced > 0 {
+            message += "\n已覆盖的书源保留原有标识与启用状态，书架书籍和阅读进度不受影响。"
+        }
+        alert = ImportAlert(title: outcome.didChange ? "导入完成" : "没有新增书源", message: message)
+        return outcome
     }
 
     func cancelPreview() {

@@ -523,6 +523,196 @@ struct UnitTests {
         }
         try? FileManager.default.removeItem(at: remoteDir)
 
+
+        print("书源管理（M15-A）")
+
+        func sampleRaw(name: String, url: String,
+                       search: String = "https://demo.example/search?q={{key}}") -> Data {
+            let dict: [String: Any] = [
+                "bookSourceName": name,
+                "bookSourceUrl": url,
+                "bookSourceGroup": "测试组",
+                "searchUrl": search,
+                "ruleSearch": ["bookList": "class.book@tag.li", "name": "tag.a@text"],
+                "ruleBookInfo": ["name": "tag.h1@text"],
+                "ruleToc": ["chapterList": "id.list@tag.a"],
+                "ruleContent": ["content": "id.content@html"],
+                "header": "{\"User-Agent\":\"UA-Test\"}",
+                "jsLib": "function sign(a){return a}"
+            ]
+            return (try? JSONSerialization.data(withJSONObject: dict)) ?? Data()
+        }
+
+        func sampleSource(name: String, url: String, enabled: Bool = true) -> BookSource {
+            BookSource(id: UUID(), name: name, group: "测试组", sourceURL: url, type: 0,
+                       enabled: enabled, enabledExplore: true, exploreURL: "",
+                       searchURL: "https://demo.example/search?q={{key}}", header: "",
+                       comment: "", weight: 0, lastUpdateTime: 0, importedAt: Date(),
+                       collectionName: nil, rawJSON: sampleRaw(name: name, url: url))
+        }
+
+        // 无效 JSON 与缺字段必须在解析阶段就被拦下，且不影响同批其他条目。
+        do {
+            _ = try BookSourceParser.parse(data: Data("这不是 JSON".utf8), origin: "bad.json")
+            check("无效 JSON 被拒绝", "没有报错", "应报错")
+        } catch {
+            checkContains("无效 JSON 给出原因", error.localizedDescription, "JSON")
+        }
+        do {
+            _ = try BookSourceParser.parse(
+                data: Data(#"[{"bookSourceUrl":"https://x.example"}]"#.utf8), origin: "broken.json")
+            check("缺少 bookSourceName 被判无效", "没有报错", "应报错")
+        } catch {
+            checkContains("缺少 bookSourceName 给出原因", error.localizedDescription, "书源")
+        }
+
+        let mixed = try? BookSourceParser.parse(data: Data("""
+        [{"bookSourceName":"可用源","bookSourceUrl":"https://ok.example"},
+         {"bookSourceUrl":"https://no-name.example"}]
+        """.utf8), origin: "mixed.json")
+        check("无效条目不拖垮整批", "\(mixed?.sources.count ?? 0)", "2")
+        check("无效条目数量可统计", "\(mixed?.sources.filter { !$0.isUsable }.count ?? 0)", "1")
+
+        let baseline = sampleSource(name: "基线源", url: "https://base.example")
+        let second = sampleSource(name: "第二源", url: "https://second.example")
+
+        let storeDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bs-store-\(UUID().uuidString)", isDirectory: true)
+        let otherDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bs-store-\(UUID().uuidString)", isDirectory: true)
+
+        await MainActor.run {
+            let store = BookSourceStore(directory: storeDir)
+
+            let single = store.apply(candidates: [baseline], policy: .skip)
+            check("单条导入", single.summary, "新增 1。")
+            check("落库后数量", "\(store.sources.count)", "1")
+
+            let batch = store.apply(candidates: [second, sampleSource(name: "第三源", url: "https://third.example")],
+                                    policy: .skip)
+            check("批量导入", batch.summary, "新增 2。")
+
+            // 同址不同名，仍算重复：去重键以地址为准。
+            let clash = sampleSource(name: "改了名的同址源", url: "https://base.example")
+            let planSkip = BookSourceMaintenance.plan(candidates: [clash], existing: store.sources)
+            check("同址即重复", "\(planSkip.duplicates.count)", "1")
+            check("重复不进入新增", "\(planSkip.fresh.count)", "0")
+
+            let skipOutcome = store.apply(candidates: [clash], policy: .skip)
+            check("跳过重复不新增", skipOutcome.summary, "跳过重复 1。")
+            check("跳过重复不改原书源", store.source(id: baseline.id)?.name ?? "", "基线源")
+
+            let originalID = baseline.id
+            let overwriteOutcome = store.apply(candidates: [clash], policy: .overwrite)
+            check("覆盖重复计数", overwriteOutcome.summary, "覆盖 1。")
+            check("覆盖保留书源标识", "\(store.source(id: originalID) != nil)", "true")
+            check("覆盖更新名称", store.source(id: originalID)?.name ?? "", "改了名的同址源")
+            check("覆盖不增加数量", "\(store.sources.count)", "3")
+
+            // 启用状态需要真正影响候选集合。
+            store.setEnabled(false, for: originalID)
+            check("停用后不在启用集合", "\(store.enabledSources.contains { $0.id == originalID })", "false")
+            let disabledSource = store.source(id: originalID)
+            check("停用源不进搜索候选",
+                  "\(disabledSource.map { BookSourceMaintenance.canSearch($0) } ?? true)", "false")
+            store.setEnabled(true, for: originalID)
+            check("重新启用回到候选", "\(store.enabledSources.contains { $0.id == originalID })", "true")
+
+            // 编辑校验：重名地址必须拒绝，纯校验不能改动数据。
+            let beforeJSON = store.source(id: originalID)?.rawJSON
+            let clashError = BookSourceMaintenance.editValidation(name: "另一源改名",
+                                                                 url: "https://second.example",
+                                                                 existing: store.sources,
+                                                                 originalID: originalID)
+            check("编辑撞地址被拒绝", clashError == nil ? "nil" : "有原因", "有原因")
+            check("编辑校验不改原数据",
+                  "\(store.source(id: originalID)?.rawJSON == beforeJSON)", "true")
+            let legalEdit = BookSourceMaintenance.editValidation(name: "合法名",
+                                                                 url: "https://base.example/2",
+                                                                 existing: store.sources,
+                                                                 originalID: originalID)
+            check("合法编辑通过校验", legalEdit == nil ? "nil" : legalEdit!, "nil")
+
+            var edited = store.source(id: originalID)!
+            let oldURL = edited.sourceURL
+            edited.name = "编辑后的源"
+            edited.sourceURL = "https://base.example/2"
+            store.update(edited)
+            check("编辑保存生效", store.source(id: originalID)?.name ?? "", "编辑后的源")
+            check("编辑后地址更新", store.source(id: originalID)?.sourceURL ?? "", "https://base.example/2")
+
+            // 旧地址的书架链接必须靠 URL 兜底找不到时给出「书源已删除」，新地址能找到。
+            let staleLink = RemoteBookLink(sourceID: UUID(), sourceURL: oldURL,
+                                           sourceName: "基线源", bookURL: "https://base.example/book/1",
+                                           bookName: "书")
+            check("旧地址失效可识别", staleLink.source(in: store.sources) == nil ? "nil" : "found", "nil")
+            let freshLink = RemoteBookLink(sourceID: UUID(), sourceURL: "https://base.example/2",
+                                           sourceName: "编辑后的源", bookURL: "https://base.example/book/1",
+                                           bookName: "书")
+            check("改了 ID 也能按地址找回", freshLink.source(in: store.sources)?.name ?? "", "编辑后的源")
+            let lostKey = "https://x#第3章"
+            let lostIndex = ChapterLocator.index(preferredKey: lostKey, storedIndex: 0, chapterKeys: [lostKey])
+            check("失联书源保留章节进度键", "\(lostIndex)", "0")
+
+            // 变量按书源隔离，删除只清自己的。
+            let currentURL = store.source(id: originalID)?.sourceURL ?? baseline.sourceURL
+            BookSourceVariableStore.shared.setVariable("token-A", key: "token", for: currentURL)
+            BookSourceVariableStore.shared.setVariable("token-B", key: "token", for: second.sourceURL)
+            store.delete(id: originalID)
+            check("删除书源", "\(store.sources.contains { $0.id == originalID })", "false")
+            check("删除清理本书源变量",
+                  BookSourceVariableStore.shared.variable("token", for: currentURL) ?? "nil", "nil")
+            check("删除不动其他书源变量",
+                  BookSourceVariableStore.shared.variable("token", for: second.sourceURL) ?? "", "token-B")
+            check("删除后其余书源仍在", "\(store.sources.count)", "2")
+
+            // 导出：完整保留规则与 JS，且不写运行期变量。
+            let exportTargets = store.sources
+            let data = (try? BookSourceMaintenance.exportData(sources: exportTargets)) ?? Data()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            checkContains("导出包含搜索规则", text, "bookList")
+            checkContains("导出包含 JS", text, "function sign")
+            checkContains("导出包含请求头", text, "UA-Test")
+            check("导出不含运行期变量", text.contains("token-B") ? "含" : "不含", "不含")
+            let exported = try? BookSourceParser.parse(data: data, origin: "export.json")
+            check("导出可重新导入", "\(exported?.sources.filter(\.isUsable).count ?? 0)", "2")
+            check("单条导出文件名",
+                  BookSourceMaintenance.exportFilename(sources: [store.sources[0]]).hasSuffix(".json") ? "ok" : "bad",
+                  "ok")
+
+            // 删除提示必须说明书架书籍与进度保留。
+            let message = BookSourceMaintenance.deletionMessage(for: second, remoteBookCount: 2)
+            checkContains("删除提示说明书籍保留", message, "书架里有 2 本")
+            checkContains("删除提示说明进度不变", message, "阅读进度不变")
+
+            // 能力概览：只有 searchUrl、没有 ruleSearch 也算可搜索。
+            let urlOnly = sampleSource(name: "仅地址源", url: "https://url-only.example")
+            check("有 searchUrl 即可搜索",
+                  "\(BookSourceMaintenance.canSearch(urlOnly))", "true")
+            let noSearchRaw = (try? JSONSerialization.data(withJSONObject:
+                ["bookSourceName": "无搜索", "bookSourceUrl": "https://none.example"])) ?? Data()
+            let noSearch = BookSource(id: UUID(), name: "无搜索", group: "", sourceURL: "https://none.example",
+                                      type: 0, enabled: true, enabledExplore: false, exploreURL: "",
+                                      searchURL: "", header: "", comment: "", weight: 0, lastUpdateTime: 0,
+                                      importedAt: Date(), collectionName: nil, rawJSON: noSearchRaw)
+            check("无搜索规则不参与搜索",
+                  "\(BookSourceMaintenance.canSearch(noSearch))", "false")
+            check("详情/目录/正文能力识别",
+                  "\(BookSourceMaintenance.capabilities(of: urlOnly).hasBookInfo)"
+                  + "\(BookSourceMaintenance.capabilities(of: urlOnly).hasToc)"
+                  + "\(BookSourceMaintenance.capabilities(of: urlOnly).hasContent)", "truetruetrue")
+
+            // 换一个实例读同一个目录，验证启用状态真的落盘。
+            store.flush()
+            let reloaded = BookSourceStore(directory: storeDir)
+            let reloadedSecond = reloaded.sources.first { $0.sourceURL == "https://second.example" }
+            check("换实例仍读到书源", "\(reloaded.sources.count)", "2")
+            check("启用状态持久化", "\(reloadedSecond?.enabled ?? false)", "true")
+        }
+
+        try? FileManager.default.removeItem(at: storeDir)
+        try? FileManager.default.removeItem(at: otherDir)
+
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)
     }

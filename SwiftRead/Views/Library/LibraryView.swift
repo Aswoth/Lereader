@@ -205,8 +205,13 @@ struct LibraryView: View {
         }
     }
 
-    private func gridCell(_ book: Book) -> some View {
-        let selected = selection.isSelected(book)
+    /// 远程书籍的来源书源是否已被删除。删除书源不删书，但要让用户看到原因。
+    private func remoteSourceMissing(_ book: Book) -> Bool {
+        guard book.isRemote, let link = book.remoteLink else { return false }
+        return link.source(in: BookSourceStore.shared.sources) == nil
+    }
+
+    private func gridCell(_ book: Book) -> some View {        let selected = selection.isSelected(book)
         let pressed = pressedBookID == book.id
         return VStack(alignment: .leading, spacing: 7) {
             BookCoverView(book: book)
@@ -234,7 +239,12 @@ struct LibraryView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if book.hasStarted {
+                if remoteSourceMissing(book) {
+                    Text("书源已删除")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Color.orange)
+                        .lineLimit(1)
+                } else if book.hasStarted {
                     Text(book.progressLabel)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)

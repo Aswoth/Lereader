@@ -15,9 +15,19 @@ final class BookSourceStore: ObservableObject {
     private let fileURL: URL
     private let queue = DispatchQueue(label: "com.swiftread.booksource.store", qos: .utility)
 
-    private init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("BookSources", isDirectory: true)
+    private convenience init() {
+        self.init(directory: nil)
+    }
+
+    /// `directory` 仅在测试时注入临时目录，App 内固定为 Application Support/BookSources。
+    init(directory: URL?) {
+        let dir: URL
+        if let directory {
+            dir = directory
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            dir = base.appendingPathComponent("BookSources", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         fileURL = dir.appendingPathComponent("BookSources.json")
         load()
@@ -69,6 +79,47 @@ final class BookSourceStore: ObservableObject {
         persist()
     }
 
+    /// 按导入计划落库。
+    ///
+    /// - `skip`：重复条目原样保留本地版本；
+    /// - `overwrite`：用新定义替换旧书源，但保留 `id` / 导入时间 / 启用状态，
+    ///   书架里的远程书籍靠 `sourceID` 找书源，换 ID 会让它们全部失效。
+    @discardableResult
+    func apply(candidates: [BookSource],
+               policy: BookSourceDuplicatePolicy,
+               invalidCount: Int = 0) -> BookSourceImportOutcome {
+        var outcome = BookSourceImportOutcome()
+        outcome.invalid = invalidCount
+        let plan = BookSourceMaintenance.plan(candidates: candidates, existing: sources)
+
+        for item in plan.fresh {
+            sources.append(item)
+            outcome.added += 1
+        }
+
+        switch policy {
+        case .skip:
+            outcome.skipped += plan.duplicates.count
+        case .overwrite:
+            for item in plan.duplicates {
+                guard let index = sources.firstIndex(where: { $0.dedupeKey == item.dedupeKey }) else {
+                    // 理论上不会发生；真发生了也不能把条目丢掉。
+                    sources.append(item)
+                    outcome.added += 1
+                    continue
+                }
+                sources[index] = BookSourceMaintenance.merged(item, onto: sources[index])
+                outcome.replaced += 1
+            }
+        }
+
+        if outcome.added > 0 || outcome.replaced > 0 {
+            sources.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            persist()
+        }
+        return outcome
+    }
+
     func setEnabled(_ enabled: Bool, for id: UUID) {
         guard let index = sources.firstIndex(where: { $0.id == id }) else { return }
         sources[index].enabled = enabled
@@ -91,6 +142,11 @@ final class BookSourceStore: ObservableObject {
     }
 
     // MARK: - 磁盘
+
+    /// 等待排队中的写盘完成。仅测试与「导前/删前需确认落盘」这类场景使用。
+    func flush() {
+        queue.sync {}
+    }
 
     private func load() {
         guard let data = try? Data(contentsOf: fileURL) else { return }

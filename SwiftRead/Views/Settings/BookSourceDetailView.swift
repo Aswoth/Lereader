@@ -1,17 +1,31 @@
 import SwiftUI
+import SwiftData
 
 /// 书源详情：规则概览与原始 JSON。
 struct BookSourceDetailView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
     @EnvironmentObject private var appSettings: AppSettings
     @StateObject private var store = BookSourceStore.shared
 
     let source: BookSource
     @State private var showRaw = false
+    @State private var showDeleteConfirm = false
+    @State private var showExporter = false
+    @State private var exportDocument: BookSourceArchiveDocument?
+    @State private var exportMessage: String?
 
     private var accent: Color { Color(hex: appSettings.appAccentHex) }
 
     private var live: BookSource { store.source(id: source.id) ?? source }
+
+    private var remoteBookCount: Int {
+        RemoteShelfService.count(sourceURL: live.sourceURL, context: context)
+    }
+
+    private var capabilities: BookSourceCapabilities {
+        BookSourceMaintenance.capabilities(of: live)
+    }
 
     var body: some View {
         NavigationStack {
@@ -24,12 +38,18 @@ struct BookSourceDetailView: View {
                     labeled("状态", live.enabled ? "已启用" : "已禁用")
                 }
 
-                Section("规则概览") {
+                Section {
                     labeled("发现分类", "\(BookSourceService.shared.categories(for: live).count) 个")
-                    labeled("发现规则", live.exploreURL.isEmpty ? "未配置" : "已配置")
-                    labeled("搜索规则", live.ruleDictionary("ruleSearch")["bookList"].map { _ in "已配置" } ?? "未配置")
-                    labeled("目录规则", live.ruleDictionary("ruleToc")["chapterList"].map { _ in "已配置" } ?? "未配置")
-                    labeled("正文规则", live.ruleDictionary("ruleContent")["content"].map { _ in "已配置" } ?? "未配置")
+                    capabilityRow("发现规则", capabilities.hasExplore)
+                    capabilityRow("搜索规则", capabilities.hasSearch)
+                    capabilityRow("详情规则", capabilities.hasBookInfo)
+                    capabilityRow("目录规则", capabilities.hasToc)
+                    capabilityRow("正文规则", capabilities.hasContent)
+                } header: {
+                    Text("规则概览")
+                } footer: {
+                    Text("这里只读取书源 JSON 的配置，不做网络检测。规则「已配置」不等于站点可用，实际可用性请在兼容性检测里验证。")
+                        .font(.system(size: 11))
                 }
 
                 if !live.comment.isEmpty {
@@ -52,12 +72,17 @@ struct BookSourceDetailView: View {
                     } label: {
                         Label("查看原始 JSON", systemImage: "curlybraces")
                     }
+
+                    Button {
+                        export()
+                    } label: {
+                        Label("导出书源", systemImage: "square.and.arrow.up")
+                    }
                 }
 
                 Section {
                     Button(role: .destructive) {
-                        store.delete(id: live.id)
-                        dismiss()
+                        showDeleteConfirm = true
                     } label: {
                         Label("删除书源", systemImage: "trash")
                     }
@@ -73,8 +98,57 @@ struct BookSourceDetailView: View {
             .sheet(isPresented: $showRaw) {
                 rawView
             }
+            .fileExporter(isPresented: $showExporter,
+                          document: exportDocument,
+                          contentType: .json,
+                          defaultFilename: BookSourceMaintenance.exportFilename(sources: [live])) { result in
+                switch result {
+                case .success:
+                    exportMessage = "书源已导出，可再次导入。"
+                case .failure(let error):
+                    exportMessage = "导出失败：\(error.localizedDescription)"
+                }
+            }
+            .alert("删除书源？", isPresented: $showDeleteConfirm) {
+                Button("删除", role: .destructive) {
+                    store.delete(id: live.id)
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(BookSourceMaintenance.deletionMessage(for: live, remoteBookCount: remoteBookCount))
+            }
+            .alert("提示", isPresented: Binding(get: { exportMessage != nil },
+                                              set: { if !$0 { exportMessage = nil } })) {
+                Button("好") { exportMessage = nil }
+            } message: {
+                Text(exportMessage ?? "")
+            }
         }
         .tint(accent)
+    }
+
+    private func capabilityRow(_ title: String, _ configured: Bool) -> some View {
+        HStack(alignment: .top) {
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(width: 72, alignment: .leading)
+            Text(configured ? "已配置" : "未配置")
+                .font(.system(size: 13))
+                .foregroundStyle(configured ? Color.primary : Color.orange)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func export() {
+        do {
+            let data = try BookSourceMaintenance.exportData(sources: [live])
+            exportDocument = BookSourceArchiveDocument(data: data)
+            showExporter = true
+        } catch {
+            exportMessage = error.localizedDescription
+        }
     }
 
     private func labeled(_ title: String, _ value: String) -> some View {
@@ -128,6 +202,7 @@ struct BookSourceImportPreviewView: View {
 
     let preview: BookSourceImportPreview
     @State private var selected: Set<UUID>
+    @State private var policy: BookSourceDuplicatePolicy = .skip
 
     private var accent: Color { Color(hex: appSettings.appAccentHex) }
 
@@ -167,10 +242,27 @@ struct BookSourceImportPreviewView: View {
 
                 if !preview.duplicateNames.isEmpty {
                     Section {
-                        Label("其中有 \(preview.duplicateNames.count) 个书源已存在，将自动跳过",
+                        Label("其中有 \(preview.duplicateNames.count) 个书源已存在",
                               systemImage: "exclamationmark.triangle")
                             .font(.system(size: 12.5))
                             .foregroundStyle(.orange)
+
+                        Picker("重复处理", selection: $policy) {
+                            ForEach(BookSourceDuplicatePolicy.allCases) { item in
+                                Text(item.title).tag(item)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        Text(policy.detail)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    } header: {
+                        Text("重复书源")
+                    } footer: {
+                        if policy == .overwrite {
+                            Text("覆盖只更新书源规则；书源标识、启用状态、书架书籍与阅读进度保持不变。")
+                        }
                     }
                 }
 
@@ -248,7 +340,7 @@ struct BookSourceImportPreviewView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("导入 \(selected.count)") {
-                        importer.commit(preview: preview, selected: selected)
+                        importer.commit(preview: preview, selected: selected, policy: policy)
                         dismiss()
                     }
                     .disabled(selected.isEmpty)
