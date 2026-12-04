@@ -12,6 +12,11 @@ struct CSSStyle: Equatable {
     var hidden: Bool = false
     /// 元素宽度占父容器的比例（仅解析百分比写法）。
     var widthPercent: Double?
+    /// `background` / `background-image` 里的图片地址（保留原始大小写）。
+    ///
+    /// 正文流不渲染背景，这里只用于「整章没有任何可显示内容」时的兜底，
+    /// 避免像多看视频页那样把正文全放在背景图上的章节变成空白页。
+    var backgroundImageURL: String?
 
     static let empty = CSSStyle()
 
@@ -24,6 +29,7 @@ struct CSSStyle: Equatable {
         if let value = other.bold { bold = value }
         if let value = other.italic { italic = value }
         if let value = other.widthPercent { widthPercent = value }
+        if let value = other.backgroundImageURL { backgroundImageURL = value }
         if other.hidden { hidden = true }
     }
 
@@ -33,8 +39,14 @@ struct CSSStyle: Equatable {
             let parts = declaration.split(separator: ":", maxSplits: 1)
             guard parts.count == 2 else { continue }
             let property = parts[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let value = parts[1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            // 属性名忽略大小写，属性值不忽略：图片路径在 zip 里是区分大小写的。
+            let rawValue = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = rawValue.lowercased()
             switch property {
+            case "background", "background-image":
+                if let url = CSSBackgroundImage.url(in: rawValue) {
+                    style.backgroundImageURL = url
+                }
             case "text-align":
                 switch value {
                 case "center": style.alignment = .center

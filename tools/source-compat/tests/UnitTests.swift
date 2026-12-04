@@ -1905,6 +1905,43 @@ struct UnitTests {
         check("图片元素计数含失败",
               "\(ChapterRenderStats(imageCount: 2, failedImageCount: 1).imageElementCount)", "3")
 
+        // 9. 视频/音频章节：媒体元素也算「有内容」，否则整章会被判空
+        check("只有视频的章节不算空",
+              "\(ChapterRenderStats(textLength: 0, mediaCount: 1).isEmpty)", "false")
+        check("媒体计数不影响图片计数",
+              "\(ChapterRenderStats(mediaCount: 1).imageElementCount)", "0")
+        check("媒体章节加图片仍不算空",
+              "\(ChapterRenderStats(imageCount: 1, mediaCount: 1).isEmpty)", "false")
+        check("媒体计数默认值为 0（向后兼容）",
+              "\(ChapterRenderStats().mediaCount)", "0")
+
+        // 10. CSS 背景图取值：多看视频页把整章内容放在 body 背景上
+        check("无引号背景图地址",
+              CSSBackgroundImage.url(in: "url(../Images/video.webp)") ?? "nil",
+              "../Images/video.webp")
+        check("双引号背景图地址",
+              CSSBackgroundImage.url(in: "url(\"../Images/video.webp\")") ?? "nil",
+              "../Images/video.webp")
+        check("单引号背景图地址",
+              CSSBackgroundImage.url(in: "url('../Images/video.webp')") ?? "nil",
+              "../Images/video.webp")
+        check("背景图地址保留大小写",
+              CSSBackgroundImage.url(in: "url(../Images/Video.webp)") ?? "nil",
+              "../Images/Video.webp")
+        check("background 简写里取第一个 url",
+              CSSBackgroundImage.url(in: "#fff url(bg.webp) no-repeat") ?? "nil", "bg.webp")
+        check("url 前有空格仍可解析",
+              CSSBackgroundImage.url(in: "URL (bg.webp)") ?? "nil", "bg.webp")
+        check("括号内空白被裁掉",
+              CSSBackgroundImage.url(in: "url( bg.webp )") ?? "nil", "bg.webp")
+        check("没有 url 返回空", CSSBackgroundImage.url(in: "none") ?? "nil", "nil")
+        check("空 url 返回空", CSSBackgroundImage.url(in: "url()") ?? "nil", "nil")
+        check("渐变不是图片地址", CSSBackgroundImage.url(in: "linear-gradient(#fff, #000)") ?? "nil", "nil")
+        check("url 与 background-image 大小写无关",
+              CSSBackgroundImage.url(in: "URL(bg.webp)") ?? "nil", "bg.webp")
+        check("取第一个 url 忽略后续",
+              CSSBackgroundImage.url(in: "url(a.webp), url(b.webp)") ?? "nil", "a.webp")
+
         // 8. 多张图片对应关系：不同路径必须得到不同资源标识（缓存不串图）
         let keyA = imageKey("../pic/one.png")
         let keyB = imageKey("../pic/two.png")

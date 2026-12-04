@@ -192,6 +192,9 @@ final class XHTMLParser {
         let imageCount: Int
         /// 引用存在但读不出来的图片数（已用占位图代替）。
         let failedImageCount: Int
+        /// `<video>` / `<audio>` 元素数量。它们当前不播放，
+        /// 但必须计入「这一章有内容」，否则会被当成空章节。
+        let mediaCount: Int
     }
 
     private struct InlineState {
@@ -266,6 +269,9 @@ final class XHTMLParser {
         var hasHeading = false
         var imageCount = 0
         var failedImageCount = 0
+        var mediaCount = 0
+        /// body 上的 CSS 背景图，仅在整章没有任何可显示内容时兜底使用。
+        var bodyBackground: String?
 
         func appendText(_ text: String) {
             guard hiddenCount == 0, ignoreDepth == 0, !text.isEmpty else { return }
@@ -360,12 +366,64 @@ final class XHTMLParser {
                     }
                     continue
                 }
+                if name == "video" || name == "audio" {
+                    flush()
+                    mediaCount += 1
+                    // 多看等排版会把「宣传片」做成整章只有一个 <video> 的页面，
+                    // 标题还藏在 display:none 的 h2 里。若不处理，这一章就是空白页。
+                    // 当前不做播放，至少把 poster 当静态封面显示出来。
+                    let fraction = widthScale * CGFloat(style.widthPercent ?? 1)
+                    if name == "video", hiddenCount == 0, ignoreDepth == 0 {
+                        let placeholderWidth = maxImageWidth * min(max(fraction, 0.05), 1)
+                        let poster = attributes["poster"]
+                        if let poster, !poster.isEmpty {
+                            switch imageLoader(poster) {
+                            case .loaded(let image, let source):
+                                builder.addImage(image,
+                                                 maxWidth: maxImageWidth,
+                                                 widthFraction: fraction,
+                                                 source: source)
+                                imageCount += 1
+                            case .failed(let source):
+                                let placeholder = EPUBImageDecoder.placeholder(width: placeholderWidth,
+                                                                               message: "视频封面无法显示")
+                                builder.addImage(placeholder,
+                                                 maxWidth: maxImageWidth,
+                                                 widthFraction: fraction,
+                                                 source: source,
+                                                 failed: true)
+                                failedImageCount += 1
+                            case .ignored:
+                                let placeholder = EPUBImageDecoder.placeholder(width: placeholderWidth,
+                                                                               message: "视频内容")
+                                builder.addImage(placeholder,
+                                                 maxWidth: maxImageWidth,
+                                                 widthFraction: fraction,
+                                                 failed: true)
+                                failedImageCount += 1
+                            }
+                        } else {
+                            // 没有 poster 也不静默丢弃：给一张占位，章节仍然可见。
+                            let placeholder = EPUBImageDecoder.placeholder(width: placeholderWidth,
+                                                                           message: "视频内容")
+                            builder.addImage(placeholder,
+                                             maxWidth: maxImageWidth,
+                                             widthFraction: fraction,
+                                             failed: true)
+                            failedImageCount += 1
+                        }
+                    }
+                    continue
+                }
                 if name == "br" || name == "hr" {
                     flush()
                     continue
                 }
 
                 if Self.blockTags.contains(name) {
+                    if name == "body", bodyBackground == nil {
+                        bodyBackground = style.backgroundImageURL
+                    }
                     if style.hidden {
                         hiddenCount += 1
                         hiddenBlocks.append(name)
@@ -502,12 +560,34 @@ final class XHTMLParser {
         }
 
         flush()
+
+        // 整章没有任何可显示内容时，用 body 的 CSS 背景图兜底。
+        // 只在「真空白」时启用，避免把正常章节的纸纹背景塞成一张大图。
+        if builder.isEmpty, imageCount == 0, failedImageCount == 0, mediaCount == 0,
+           let background = bodyBackground {
+            switch imageLoader(background) {
+            case .loaded(let image, let source):
+                // 平铺用的小纹理不算内容，插进去反而像一块脏斑。
+                if image.size.width >= 300, image.size.height >= 300 {
+                    builder.addImage(image,
+                                     maxWidth: maxImageWidth,
+                                     widthFraction: 1,
+                                     source: source)
+                    imageCount += 1
+                }
+            case .failed, .ignored:
+                // 兜底失败保持原样（这一章本来就是空章），不额外制造占位噪声。
+                break
+            }
+        }
+
         let result = builder.build()
         return Output(attributed: result.attributed,
                       anchors: result.anchors,
                       hasHeading: hasHeading,
                       imageCount: imageCount,
-                      failedImageCount: failedImageCount)
+                      failedImageCount: failedImageCount,
+                      mediaCount: mediaCount)
     }
 
     static func classes(of raw: String?) -> [String] {

@@ -84,25 +84,69 @@ enum EPUBImageSource {
     }
 }
 
+/// CSS `background` / `background-image` 声明里取图片地址。
+///
+/// 正文流不渲染 CSS 背景，但有些 EPUB（例如多看制作的视频页）整章内容
+/// 就靠 body 的背景图承载。这里只负责把地址原文取出来，是否使用由调用方决定。
+///
+/// 注意：CSS 属性值里的大小写有意义（`Images/Video.webp` 与 `images/video.webp`
+/// 在 zip 里是两个路径），因此不能对整段声明做 `lowercased()` 再取值。
+enum CSSBackgroundImage {
+    /// 取第一个 `url(...)` 的地址，支持带引号与不带引号两种写法。
+    static func url(in value: String) -> String? {
+        guard let keyword = value.range(of: "url", options: .caseInsensitive) else { return nil }
+        var cursor = keyword.upperBound
+        while cursor < value.endIndex, value[cursor].isWhitespace {
+            cursor = value.index(after: cursor)
+        }
+        guard cursor < value.endIndex, value[cursor] == "(" else { return nil }
+        cursor = value.index(after: cursor)
+        while cursor < value.endIndex, value[cursor].isWhitespace {
+            cursor = value.index(after: cursor)
+        }
+        guard cursor < value.endIndex else { return nil }
+
+        let quote = value[cursor]
+        if quote == "\"" || quote == "'" {
+            cursor = value.index(after: cursor)
+            guard let close = value[cursor...].firstIndex(of: quote) else { return nil }
+            let raw = String(value[cursor..<close]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.isEmpty ? nil : raw
+        }
+        guard let close = value[cursor...].firstIndex(of: ")") else { return nil }
+        let raw = String(value[cursor..<close]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !raw.lowercased().hasPrefix("none") else { return nil }
+        return raw
+    }
+}
+
 /// 章节里「有没有可显示内容」的判定。
 ///
-/// 纯图片章节必须算作有内容；只有既没有文字、也没有任何图片（含失败占位）的章节
+/// 纯图片章节必须算作有内容；只有既没有文字、也没有任何图片（含失败占位）
 /// 才应该走原来的 `emptyChapter` 保护。
+/// 视频/音频这类媒体元素即使当前不播放，也说明这一章不是空章，
+/// 否则会掉进「本段没有可显示的正文」而整章看不到。
 struct ChapterRenderStats: Equatable {
     var textLength: Int
     var imageCount: Int
     var failedImageCount: Int
+    /// `<video>` / `<audio>` 等媒体元素数量（不参与图片计数）。
+    var mediaCount: Int
 
-    init(textLength: Int = 0, imageCount: Int = 0, failedImageCount: Int = 0) {
+    init(textLength: Int = 0,
+         imageCount: Int = 0,
+         failedImageCount: Int = 0,
+         mediaCount: Int = 0) {
         self.textLength = textLength
         self.imageCount = imageCount
         self.failedImageCount = failedImageCount
+        self.mediaCount = mediaCount
     }
 
     /// 图片元素总数（成功的 + 失败的）。
     var imageElementCount: Int { imageCount + failedImageCount }
 
     var isEmpty: Bool {
-        textLength == 0 && imageElementCount == 0
+        textLength == 0 && imageElementCount == 0 && mediaCount == 0
     }
 }
