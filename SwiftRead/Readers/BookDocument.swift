@@ -8,6 +8,10 @@ protocol BookDocument: AnyObject {
     var chapters: [Chapter] { get }
     var format: BookFormat { get }
     var totalCharacters: Int { get }
+    /// 书籍简介（EPUB 的 `dc:description`）。本地 TXT 与远程书籍没有时返回 nil。
+    var summary: String? { get }
+    /// 目录标题：详情页据此挑出首末章。默认与章节标题一致。
+    var catalogTitles: [String] { get }
 
     func content(of chapterIndex: Int, includeChapterTitle: Bool) async throws -> ChapterContent
     func search(query: String, progress: @escaping (Double) -> Void) async -> [SearchResult]
@@ -28,6 +32,8 @@ protocol BookDocument: AnyObject {
 }
 
 extension BookDocument {
+    var summary: String? { nil }
+    var catalogTitles: [String] { chapters.map(\.title) }
     func location(forHref href: String) -> (chapterIndex: Int, characterOffset: Int)? { nil }
     func setTextPurifier(_ purifier: ((String) -> String)?) {}
     func stableKey(forChapter index: Int) -> String? { nil }

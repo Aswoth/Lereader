@@ -11,6 +11,18 @@ final class EPUBDocument: BookDocument {
     let metadata: EPUBMetadata
     let coverImageData: Data?
 
+    /// 详情页用：目录标题优先取 OPF 的 TOC（真实目录），
+    /// 回退到 spine 章节名（其中可能混有封面页的兜底标题）。
+    var catalogTitles: [String] {
+        toc.isEmpty ? chapters.map(\.title) : toc.map(\.title)
+    }
+
+    /// 详情页用的简介。OPF 里没有 `dc:description` 时返回 nil，由界面显示「暂无简介」。
+    var summary: String? {
+        let text = metadata.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
     private let zip: ZipArchive
     private let opfPath: String
     private let manifest: [String: OPFParser.ManifestItem]

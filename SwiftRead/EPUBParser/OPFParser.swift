@@ -6,6 +6,8 @@ struct EPUBMetadata {
     var publisher: String = ""
     var language: String = ""
     var identifier: String = ""
+    /// `dc:description` 清洗后的纯文本。没有简介时为空字符串。
+    var summary: String = ""
 }
 
 struct TOCItem: Identifiable, Hashable {
@@ -47,6 +49,14 @@ final class OPFParser: NSObject, XMLParserDelegate {
     private var currentElement = ""
     private var buffer = ""
     private var inMetadata = false
+    /// `dc:description` 的原始片段。里面可能嵌套 HTML 元素，
+    /// 所以单独收集，不能复用每次元素结束就清空的 `buffer`。
+    private var summaryBuffer: String?
+
+    /// 简介里的块级元素，结束时补一个换行，保住段落结构。
+    private static let summaryBlocks: Set<String> = [
+        "p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "tr"
+    ]
 
     func parser(_ parser: XMLParser,
                 didStartElement elementName: String,
@@ -56,6 +66,12 @@ final class OPFParser: NSObject, XMLParserDelegate {
         let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
         currentElement = name
         buffer = ""
+
+        if name == "description", inMetadata {
+            summaryBuffer = ""
+        } else if summaryBuffer != nil, name == "br" {
+            summaryBuffer? += "\n"
+        }
 
         switch name {
         case "metadata":
@@ -86,6 +102,17 @@ final class OPFParser: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         buffer += string
+        if summaryBuffer != nil {
+            summaryBuffer? += string
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+        guard let text = String(data: CDATABlock, encoding: .utf8) else { return }
+        buffer += text
+        if summaryBuffer != nil {
+            summaryBuffer? += text
+        }
     }
 
     func parser(_ parser: XMLParser,
@@ -93,6 +120,19 @@ final class OPFParser: NSObject, XMLParserDelegate {
                 namespaceURI: String?,
                 qualifiedName qName: String?) {
         let name = elementName.split(separator: ":").last.map(String.init) ?? elementName
+
+        // 简介结束：整段交给清洗器，标签与实体在这里一次性处理干净。
+        if name == "description", let raw = summaryBuffer {
+            metadata.summary = HTMLTextExtractor.plainText(from: raw)
+            summaryBuffer = nil
+            buffer = ""
+            return
+        }
+        if summaryBuffer != nil, Self.summaryBlocks.contains(name) {
+            // 段落之间留空行，`<br>` 只换行，和 HTML 的视觉节奏一致。
+            summaryBuffer? += (name == "br" ? "\n" : "\n\n")
+        }
+
         let value = buffer.trimmed
         switch name {
         case "metadata":
@@ -133,6 +173,13 @@ final class OPFParser: NSObject, XMLParserDelegate {
         if let titleRange = xml.range(of: "(?is)<dc:title[^>]*>(.*?)</dc:title>", options: .regularExpression) {
             let raw = String(xml[titleRange])
             metadata.title = raw.replacingOccurrences(of: "(?is)</?dc:title[^>]*>", with: "", options: .regularExpression).trimmed
+        }
+        // 仅在 XMLParser 解析失败时兜底：只截取 description 这一小段，不对整份文档做标签替换。
+        if metadata.summary.isEmpty,
+           let summaryRange = xml.range(of: "(?is)<description[^>]*>(.*?)</description>", options: .regularExpression) {
+            let raw = String(xml[summaryRange])
+                .replacingOccurrences(of: "(?is)</?description[^>]*>", with: "", options: .regularExpression)
+            metadata.summary = HTMLTextExtractor.plainText(from: raw)
         }
         if let guideRegex = try? NSRegularExpression(pattern: "(?is)<reference\\s+([^>]*)/?>") {
             for match in guideRegex.matches(in: xml, range: NSRange(location: 0, length: ns.length)) {

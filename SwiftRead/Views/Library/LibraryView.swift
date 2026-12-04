@@ -26,6 +26,8 @@ struct LibraryView: View {
     /// 长按后弹出的书籍菜单（自定义卡片，避免系统 contextMenu 把整块 cell 抬起）。
     @State private var menuBook: Book?
     @State private var switchSourceBook: Book?
+    /// 正在查看详情的书籍（本地书）。
+    @State private var detailBook: Book?
     @State private var refreshCatalogBook: Book?
 
     private var visibleBooks: [Book] { vm.visibleBooks(from: books) }
@@ -74,6 +76,10 @@ struct LibraryView: View {
             .fullScreenCover(item: $selectedBook) { book in
                 ReaderContainerView(book: book)
                     .environmentObject(themeManager)
+                    .environmentObject(appSettings)
+            }
+            .sheet(item: $detailBook) { book in
+                BookDetailView(book: book)
                     .environmentObject(appSettings)
             }
             .sheet(item: $switchSourceBook) { book in
@@ -407,7 +413,10 @@ struct LibraryView: View {
 
                 Divider().opacity(0.55)
 
-                menuRow("书籍详情", icon: "info.circle") { openDetail(book) }
+                // 远程书籍的详情与换源在 C3 实现，这里只对本地书开放。
+                if !book.isRemote {
+                    menuRow("书籍详情", icon: "info.circle") { openDetail(book) }
+                }
                 menuRow(book.isFavorite ? "取消收藏" : "收藏",
                         icon: book.isFavorite ? "star.slash" : "star") {
                     LibraryStore.toggleFavorite(book, context: context)
@@ -431,7 +440,7 @@ struct LibraryView: View {
                 menuRow("取消", icon: "xmark") {}
             }
             .frame(width: 268)
-            .modifier(MenuGlassSurface(corner: 20))
+            .glassSurface(corner: 20)
             .shadow(color: .black.opacity(0.24), radius: 30, y: 14)
             .transition(.scale(scale: 0.94).combined(with: .opacity))
         }
@@ -752,7 +761,7 @@ struct LibraryView: View {
     /// 「书籍详情」入口。C1 只落菜单项，详情页在 C2 接入，
     /// 这里不打开阅读器，避免把「看详情」误当成「继续阅读」。
     private func openDetail(_ book: Book) {
-        // TODO(C2): 详情页完成后改为打开 BookDetailView。
+        detailBook = book
     }
 
     /// 管理模式点击书籍只切换选择，不进入阅读。
@@ -840,34 +849,5 @@ private extension View {
                        onChange: @escaping (Bool) -> Void,
                        onLongPress: @escaping () -> Void) -> some View {
         modifier(BookPressable(enabled: enabled, onChange: onChange, onLongPress: onLongPress))
-    }
-}
-
-/// 长按菜单的玻璃底。
-///
-/// iOS 26 支持系统 Liquid Glass 时直接用系统实现（折射、高光由系统负责）；
-/// 低版本退回 regularMaterial + 高光描边，两套保持同一圆角与层次，
-/// 不会把兼容材质当成系统 Liquid Glass 展示给用户。
-private struct MenuGlassSurface: ViewModifier {
-    let corner: CGFloat
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content
-                .glassEffect(.regular, in: .rect(cornerRadius: corner))
-        } else {
-            content
-                .background(.regularMaterial,
-                            in: RoundedRectangle(cornerRadius: corner, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: corner, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.05)],
-                                           startPoint: .topLeading,
-                                           endPoint: .bottomTrailing),
-                            lineWidth: 0.8)
-                }
-        }
     }
 }

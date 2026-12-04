@@ -127,13 +127,3 @@ final class SemanticTextBuilder {
         (storage.copy() as? NSAttributedString ?? storage, anchors)
     }
 }
-
-extension String {
-    /// HTML / 文本排版里常见的空白折叠。
-    func whiteSpaceCollapsed() -> String {
-        let collapsed = replacingOccurrences(of: "[\\t\\r\\n ]+", with: " ", options: .regularExpression)
-        return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
-}

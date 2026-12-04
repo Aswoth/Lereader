@@ -1942,6 +1942,187 @@ struct UnitTests {
         check("取第一个 url 忽略后续",
               CSSBackgroundImage.url(in: "url(a.webp), url(b.webp)") ?? "nil", "a.webp")
 
+        // 9. HTML 文本清洗（EPUB 简介）
+        check("段落标签转换行",
+              HTMLTextExtractor.plainText(from: "<p>第一段</p><p>第二段</p>"), "第一段\n\n第二段")
+        check("转义后的标签也能去掉",
+              HTMLTextExtractor.plainText(from: "&lt;b&gt;加粗&lt;/b&gt;正文"), "加粗正文")
+        check("行内标签不影响文字",
+              HTMLTextExtractor.plainText(from: "<span style=\"x\">正文</span>继续"), "正文继续")
+        check("script 内容被丢弃",
+              HTMLTextExtractor.plainText(from: "<script>alert(1)</script>正文"), "正文")
+        check("br 变单换行",
+              HTMLTextExtractor.plainText(from: "上行<br/>下行"), "上行\n下行")
+        check("命名实体解码",
+              HTMLTextExtractor.plainText(from: "A&amp;B&nbsp;C"), "A&B C")
+        check("十进制实体解码",
+              HTMLTextExtractor.plainText(from: "&#20013;&#25991;"), "中文")
+        check("十六进制实体解码",
+              HTMLTextExtractor.plainText(from: "&#x4E2D;&#x6587;"), "中文")
+        check("多余空白折叠",
+              HTMLTextExtractor.plainText(from: "  多    空格  "), "多 空格")
+        check("空字符串返回空", HTMLTextExtractor.plainText(from: ""), "")
+        check("只有标签时返回空", HTMLTextExtractor.plainText(from: "<p></p><br/>"), "")
+
+        // 10. EPUB dc:description 解析（真实 OPFParser）
+        func opf(_ description: String?) -> String {
+            let desc = description.map { "<dc:description>\($0)</dc:description>" } ?? ""
+            let xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:title>测试书名</dc:title>
+                <dc:creator>测试作者</dc:creator>
+                \(desc)
+              </metadata>
+              <manifest>
+                <item id="c1" href="Text/c1.xhtml" media-type="application/xhtml+xml"/>
+              </manifest>
+              <spine><itemref idref="c1"/></spine>
+            </package>
+            """
+            let parser = OPFParser()
+            _ = parser.parse(xml: xml)
+            return parser.metadata.summary
+        }
+
+        check("纯文本简介", opf("这是一段简介。"), "这是一段简介。")
+        check("转义 HTML 简介", opf("&lt;p&gt;第一段&lt;/p&gt;&lt;p&gt;第二段&lt;/p&gt;"),
+              "第一段\n\n第二段")
+        check("原始嵌套 HTML 简介", opf("<p>第一段</p><p>第二段</p>"), "第一段\n\n第二段")
+        check("简介里的实体", opf("A&amp;B"), "A&B")
+        check("CDATA 简介", opf("<![CDATA[<p>CDATA 内容</p>]]>"), "CDATA 内容")
+        check("空简介", opf(""), "")
+        check("缺少简介", opf(nil), "")
+
+        let metaParser = OPFParser()
+        _ = metaParser.parse(xml: """
+        <?xml version="1.0" encoding="utf-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>书名不回归</dc:title>
+            <dc:creator>作者不回归</dc:creator>
+            <dc:publisher>出版社</dc:publisher>
+            <dc:language>zh-CN</dc:language>
+            <dc:identifier>urn:uuid:1234</dc:identifier>
+            <dc:description>简介</dc:description>
+          </metadata>
+          <manifest><item id="c1" href="Text/c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+          <spine><itemref idref="c1"/></spine>
+        </package>
+        """)
+        check("原有标题解析不回归", metaParser.metadata.title, "书名不回归")
+        check("原有作者解析不回归", metaParser.metadata.author, "作者不回归")
+        check("原有出版社解析不回归", metaParser.metadata.publisher, "出版社")
+        check("原有语言解析不回归", metaParser.metadata.language, "zh-CN")
+        check("原有标识解析不回归", metaParser.metadata.identifier, "urn:uuid:1234")
+        check("简介与其它字段共存", metaParser.metadata.summary, "简介")
+        check("spine 不受简介影响", "\(metaParser.spine.count)", "1")
+
+        // 11. 文件大小格式化
+        check("大小 nil", FileSizeFormatter.string(bytes: nil) ?? "nil", "nil")
+        check("大小负数", FileSizeFormatter.string(bytes: -1) ?? "nil", "nil")
+        check("大小 0", FileSizeFormatter.string(bytes: 0) ?? "nil", "0 B")
+        check("大小不足 1K", FileSizeFormatter.string(bytes: 1023) ?? "nil", "1023 B")
+        check("大小整 KB", FileSizeFormatter.string(bytes: 1024) ?? "nil", "1 KB")
+        check("大小 1.5KB", FileSizeFormatter.string(bytes: 1536) ?? "nil", "1.5 KB")
+        check("大小 58MB", FileSizeFormatter.string(bytes: 60_817_408) ?? "nil", "58 MB")
+        check("大小 1.2MB", FileSizeFormatter.string(bytes: 1_258_291) ?? "nil", "1.2 MB")
+
+        // 12. 详情页字段与空状态
+        let beijing = TimeZone(identifier: "Asia/Shanghai")!
+        let added = Date(timeIntervalSince1970: 1_767_225_600)   // 2026-01-01 08:00 +0800
+        let read = Date(timeIntervalSince1970: 1_767_312_000)    // 2026-01-02 08:00 +0800
+
+        let full = BookDetailInfo.build(from: BookDetailInput(
+            formatName: "EPUB",
+            fileSizeBytes: 1_572_864,
+            chapterCount: 3,
+            firstChapterTitle: "第一章 开端",
+            lastChapterTitle: "第三章 结尾",
+            addedDate: added,
+            lastReadDate: read,
+            progress: 0.35,
+            hasStarted: true), timeZone: beijing)
+        check("格式文案", full.formatText, "EPUB")
+        check("文件大小文案", full.fileSizeText, "1.5 MB")
+        check("章节数量文案", full.chapterCountText, "3 章")
+        check("首章", full.firstChapterText, "第一章 开端")
+        check("最新章", full.lastChapterText, "第三章 结尾")
+        check("加入时间", full.addedDateText, "2026年1月1日")
+        check("最近阅读时间", full.lastReadText, "2026年1月2日")
+        check("阅读进度文案", full.progressText, "35%")
+        check("进度比例", String(format: "%.2f", full.progressFraction), "0.35")
+
+        let unread = BookDetailInfo.build(from: BookDetailInput(
+            formatName: "TXT",
+            fileSizeBytes: nil,
+            chapterCount: 0,
+            firstChapterTitle: nil,
+            lastChapterTitle: nil,
+            addedDate: added,
+            lastReadDate: nil,
+            progress: 0,
+            hasStarted: false), timeZone: beijing)
+        check("未阅读文案", unread.progressText, "尚未阅读")
+        check("无阅读记录", unread.lastReadText, "暂无阅读记录")
+        check("无章节文案", unread.chapterCountText, "暂无章节")
+        check("无目录首章", unread.firstChapterText, "暂无目录")
+        check("无目录末章", unread.lastChapterText, "暂无目录")
+        check("大小不可读", unread.fileSizeText, "无法读取")
+        check("未阅读进度为 0", String(format: "%.2f", unread.progressFraction), "0.00")
+
+        let single = BookDetailInfo.build(from: BookDetailInput(
+            formatName: "TXT", fileSizeBytes: 100, chapterCount: 1,
+            firstChapterTitle: "唯一一章", lastChapterTitle: "唯一一章",
+            addedDate: added, lastReadDate: nil, progress: 1, hasStarted: false), timeZone: beijing)
+        check("单章首末相同", single.firstChapterText == single.lastChapterText ? "same" : "diff", "same")
+        check("单章数量", single.chapterCountText, "1 章")
+
+        let blankTitle = BookDetailInfo.build(from: BookDetailInput(
+            formatName: "TXT", fileSizeBytes: 100, chapterCount: 1,
+            firstChapterTitle: "  ", lastChapterTitle: "  ",
+            addedDate: added, lastReadDate: read, progress: 0, hasStarted: true), timeZone: beijing)
+        check("空标题兜底", blankTitle.firstChapterText, "未命名章节")
+        check("已读但 0% 仍算开始", blankTitle.progressText, "0%")
+
+        let clamped = BookDetailInfo.build(from: BookDetailInput(
+            formatName: "TXT", fileSizeBytes: 1, chapterCount: 1,
+            firstChapterTitle: "a", lastChapterTitle: "a",
+            addedDate: added, lastReadDate: read, progress: 1.8, hasStarted: true), timeZone: beijing)
+        check("进度上限截断", clamped.progressText, "100%")
+
+        // 13. 首末章挑选：跳过封面、封底与前置内容
+        let jianlai = ["剑来", "知我", "剑来", "少年无恙", "浩然天下堪舆图",
+                       "第一卷 笼中雀", "第一章 惊蛰", "第二章 开门",
+                       "第一千二百七十四章 也曾少年思无邪", "封底"]
+        let span = ChapterSpan.resolve(from: jianlai)
+        check("首章跳过前置内容", span.first ?? "nil", "第一章 惊蛰")
+        check("末章跳过封底", span.last ?? "nil", "第一千二百七十四章 也曾少年思无邪")
+
+        let plain = ChapterSpan.resolve(from: ["第一章 起", "第二章 承", "第三章 转"])
+        check("无边界页时取首项", plain.first ?? "nil", "第一章 起")
+        check("无边界页时取末项", plain.last ?? "nil", "第三章 转")
+
+        let unnumbered = ChapterSpan.resolve(from: ["序章", "尾声"])
+        check("没有章节号时取首项", unnumbered.first ?? "nil", "序章")
+        check("没有章节号时取末项", unnumbered.last ?? "nil", "尾声")
+
+        let onlyBoundary = ChapterSpan.resolve(from: ["封面", "封底"])
+        check("全是边界页时回退原始", onlyBoundary.first ?? "nil", "封面")
+        check("全是边界页时末项回退", onlyBoundary.last ?? "nil", "封底")
+
+        let emptySpan = ChapterSpan.resolve(from: [])
+        check("空目录无首章", emptySpan.first ?? "nil", "nil")
+        check("空目录无末章", emptySpan.last ?? "nil", "nil")
+
+        let singleSpan = ChapterSpan.resolve(from: ["第一章 唯一"])
+        check("单章首末相同", (singleSpan.first ?? "") == (singleSpan.last ?? "") ? "same" : "diff", "same")
+
+        check("英文 Chapter 也识别", ChapterSpan.isChapterLike("Chapter 12 The End") ? "yes" : "no", "yes")
+        check("封面被识别为边界页", ChapterSpan.isBoundaryPage("封面") ? "yes" : "no", "yes")
+        check("正文标题不是边界页", ChapterSpan.isBoundaryPage("第一章 惊蛰") ? "yes" : "no", "no")
+
         // 8. 多张图片对应关系：不同路径必须得到不同资源标识（缓存不串图）
         let keyA = imageKey("../pic/one.png")
         let keyB = imageKey("../pic/two.png")
