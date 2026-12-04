@@ -25,6 +25,7 @@ struct LibraryView: View {
     @State private var pressedBookID: UUID?
     /// 长按后弹出的书籍菜单（自定义卡片，避免系统 contextMenu 把整块 cell 抬起）。
     @State private var menuBook: Book?
+    @State private var switchSourceBook: Book?
 
     private var visibleBooks: [Book] { vm.visibleBooks(from: books) }
 
@@ -72,6 +73,10 @@ struct LibraryView: View {
             .fullScreenCover(item: $selectedBook) { book in
                 ReaderContainerView(book: book)
                     .environmentObject(themeManager)
+                    .environmentObject(appSettings)
+            }
+            .sheet(item: $switchSourceBook) { book in
+                RemoteSourceSwitchView(book: book)
                     .environmentObject(appSettings)
             }
             .alert("导入提示", isPresented: Binding(get: { vm.alertMessage != nil },
@@ -403,6 +408,12 @@ struct LibraryView: View {
                 menuRow("重命名", icon: "pencil") {
                     renameText = book.title
                     renameTarget = book
+                }
+                if book.isRemote {
+                    // 只有远程书籍能换源；TXT / EPUB 没有来源可换。
+                    menuRow("更换书源", icon: "arrow.triangle.2.circlepath") {
+                        switchSourceBook = book
+                    }
                 }
                 Divider().opacity(0.55).padding(.leading, 16)
                 menuRow("删除", icon: "trash", destructive: true) { deleteTarget = book }
