@@ -240,7 +240,9 @@ struct LibraryView: View {
             Text(book.title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary)
-                .lineLimit(2)
+                // 书名固定单行：两行会把作者与进度推下去，同一行书目的基线会错开。
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 4) {
@@ -405,7 +407,7 @@ struct LibraryView: View {
 
                 Divider().opacity(0.55)
 
-                menuRow("继续阅读", icon: "book") { open(book) }
+                menuRow("书籍详情", icon: "info.circle") { openDetail(book) }
                 menuRow(book.isFavorite ? "取消收藏" : "收藏",
                         icon: book.isFavorite ? "star.slash" : "star") {
                     LibraryStore.toggleFavorite(book, context: context)
@@ -429,12 +431,8 @@ struct LibraryView: View {
                 menuRow("取消", icon: "xmark") {}
             }
             .frame(width: 268)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-            }
-            .shadow(color: .black.opacity(0.22), radius: 28, y: 14)
+            .modifier(MenuGlassSurface(corner: 20))
+            .shadow(color: .black.opacity(0.24), radius: 30, y: 14)
             .transition(.scale(scale: 0.94).combined(with: .opacity))
         }
         .transition(.opacity)
@@ -751,6 +749,12 @@ struct LibraryView: View {
         selectedBook = book
     }
 
+    /// 「书籍详情」入口。C1 只落菜单项，详情页在 C2 接入，
+    /// 这里不打开阅读器，避免把「看详情」误当成「继续阅读」。
+    private func openDetail(_ book: Book) {
+        // TODO(C2): 详情页完成后改为打开 BookDetailView。
+    }
+
     /// 管理模式点击书籍只切换选择，不进入阅读。
     private func handleTap(_ book: Book) {
         guard selection.isManaging else {
@@ -836,5 +840,34 @@ private extension View {
                        onChange: @escaping (Bool) -> Void,
                        onLongPress: @escaping () -> Void) -> some View {
         modifier(BookPressable(enabled: enabled, onChange: onChange, onLongPress: onLongPress))
+    }
+}
+
+/// 长按菜单的玻璃底。
+///
+/// iOS 26 支持系统 Liquid Glass 时直接用系统实现（折射、高光由系统负责）；
+/// 低版本退回 regularMaterial + 高光描边，两套保持同一圆角与层次，
+/// 不会把兼容材质当成系统 Liquid Glass 展示给用户。
+private struct MenuGlassSurface: ViewModifier {
+    let corner: CGFloat
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(.regular, in: .rect(cornerRadius: corner))
+        } else {
+            content
+                .background(.regularMaterial,
+                            in: RoundedRectangle(cornerRadius: corner, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.05)],
+                                           startPoint: .topLeading,
+                                           endPoint: .bottomTrailing),
+                            lineWidth: 0.8)
+                }
+        }
     }
 }

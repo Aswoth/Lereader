@@ -133,16 +133,18 @@ struct BookCoverView: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let size = proxy.size
             ZStack {
-                // 封面容器保持统一尺寸，图片按原始比例完整居中展示，四周允许留白。
-                Color(hex: "#E8E4DC")
-                    .opacity(0.55)
+                // 只作为图片解码前的瞬态底色，始终被封面盖住；
+                // 不用浅色，避免任何情况下被看成「封面留白」。
+                Color(hex: "#1B1F1D")
 
                 if let image = CoverImageCache.image(for: book) {
+                    // 始终铺满容器：封面四周不允许出现空隙，比例由填满+裁切保证。
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .frame(width: size.width, height: size.height)
                         .clipped()
                 } else {
                     placeholder
@@ -152,20 +154,6 @@ struct BookCoverView: View {
                                startPoint: .center,
                                endPoint: .bottom)
                     .allowsHitTesting(false)
-
-                if book.hasStarted {
-                    VStack {
-                        Spacer()
-                        GeometryReader { barProxy in
-                            ZStack(alignment: .leading) {
-                                Rectangle().fill(Color.white.opacity(0.28))
-                                Rectangle().fill(Color.white.opacity(0.9))
-                                    .frame(width: barProxy.size.width * CGFloat(min(max(book.totalProgress, 0), 1)))
-                            }
-                        }
-                        .frame(height: 2.5)
-                    }
-                }
 
                 if book.isFavorite {
                     VStack {
@@ -182,7 +170,7 @@ struct BookCoverView: View {
                     .padding(6)
                 }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            .frame(width: size.width, height: size.height)
         }
         .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .overlay(

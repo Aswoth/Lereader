@@ -87,7 +87,9 @@ struct BookListRow: View {
                     Text(book.title)
                         .font(bookTitleFont)
                         .foregroundStyle(.primary)
-                        .lineLimit(2)
+                        // 与网格一致固定单行，超长书名省略，不挤占作者与进度。
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .multilineTextAlignment(.leading)
                     if book.isFavorite {
                         Image(systemName: "star.fill")
