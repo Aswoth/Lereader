@@ -17,6 +17,7 @@ struct DiscoverView: View {
     @State private var errorMessage: String?
     @State private var showSourcePicker = false
     @State private var detailBook: RemoteBook?
+    @State private var showSearch = false
     @State private var loadToken = UUID()
 
     private var accent: Color { Color(hex: appSettings.appAccentHex) }
@@ -71,6 +72,18 @@ struct DiscoverView: View {
 
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        showSearch = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("搜索书籍")
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
                         withAnimation(.easeInOut(duration: 0.22)) {
                             storedLayout = isGrid ? "list" : "grid"
                         }
@@ -88,6 +101,10 @@ struct DiscoverView: View {
             }
             .sheet(item: $detailBook) { book in
                 RemoteBookDetailView(book: book, source: currentSource)
+                    .environmentObject(appSettings)
+            }
+            .sheet(isPresented: $showSearch) {
+                MultiSourceSearchView()
                     .environmentObject(appSettings)
             }
             .task { await bootstrap() }

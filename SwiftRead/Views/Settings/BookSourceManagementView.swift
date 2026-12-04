@@ -449,6 +449,11 @@ struct BookSourceEditView: View {
         store.update(updated)
         // 地址或名称变了，书架里的 RemoteBookLink 要跟着改，否则按 URL 兜底会失效。
         RemoteShelfService.migrateLinks(from: source, to: updated, context: context)
+        if source.sourceURL != updated.sourceURL {
+            // 变量按地址归档：不迁的话改完地址等于把登录 token / 动态域名丢了。
+            BookSourceVariableStore.shared.migrateScope(from: source.sourceURL,
+                                                        to: updated.sourceURL)
+        }
         dismiss()
     }
 }

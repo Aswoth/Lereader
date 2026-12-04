@@ -1,7 +1,7 @@
 import Foundation
 
 /// 发现 / 搜索 / 详情页的远程书籍（不会自动写入本地书架）。
-struct RemoteBook: Identifiable, Hashable {
+struct RemoteBook: Identifiable, Hashable, Sendable {
     /// 书源内唯一：不同书源的同名书必须区分开。
     var id: String { "\(sourceID.uuidString)#\(bookURL.isEmpty ? name + author : bookURL)" }
     let sourceID: UUID
@@ -20,7 +20,7 @@ struct RemoteBook: Identifiable, Hashable {
     }
 }
 
-struct RemoteChapter: Identifiable, Hashable {
+struct RemoteChapter: Identifiable, Hashable, Sendable {
     /// 章节唯一标识。
     ///
     /// 不能只用 URL：像松鹤阅读这种接口型书源，所有章节都是同一个 POST 地址，

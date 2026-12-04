@@ -4,7 +4,7 @@ import Foundation
 ///
 /// 设计原则：**原始 JSON 完整保留**。当前版本只把需要展示/检索的少量字段拍平，
 /// 执行规则时一律从 `rawJSON` 重新解码，避免升级时丢失阅读 3.0 的专有字段。
-struct BookSource: Identifiable, Codable, Hashable {
+struct BookSource: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     /// 书源名称（bookSourceName）
     var name: String

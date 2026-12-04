@@ -36,9 +36,15 @@ enum RemoteShelfService {
         var changed = false
         for book in all {
             guard var link = book.remoteLink, link.sourceID == old.id else { continue }
+            let previous = link
             link.sourceURL = new.sourceURL
             link.sourceName = new.name
             book.remoteLinkData = link.encoded()
+            // 缓存目录按「书源地址 + 书籍地址」哈希，地址一换旧目录就再也没人引用它，
+            // 删书时也只能清到新目录。这里顺手把旧目录删掉，避免缓存越积越多。
+            if previous.sourceURL != link.sourceURL {
+                RemoteChapterCacheDisk.remove(link: previous)
+            }
             changed = true
         }
         if changed { try? context.save() }
