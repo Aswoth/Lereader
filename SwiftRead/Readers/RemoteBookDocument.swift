@@ -45,6 +45,12 @@ final class RemoteBookDocument: BookDocument {
             let reason = detail.tocIssue?.label ?? "目录为空"
             throw BookDocumentError.corruptedFile("没有取到目录：\(reason)")
         }
+        // 顺手记一份目录基线：刷新目录时要靠它算差异、迁移进度。
+        // 只在还没有基线时写入——每次打开都覆盖会把「站点新增了哪些章」这条信息吞掉。
+        let chapters = detail.chapters
+        Task.detached(priority: .utility) {
+            RemoteCatalogStore.recordIfAbsent(chapters: chapters, link: link, bookID: bookID)
+        }
         return RemoteBookDocument(bookID: bookID,
                                   title: title,
                                   link: link,

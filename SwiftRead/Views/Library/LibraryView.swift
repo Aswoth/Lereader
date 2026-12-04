@@ -26,6 +26,7 @@ struct LibraryView: View {
     /// 长按后弹出的书籍菜单（自定义卡片，避免系统 contextMenu 把整块 cell 抬起）。
     @State private var menuBook: Book?
     @State private var switchSourceBook: Book?
+    @State private var refreshCatalogBook: Book?
 
     private var visibleBooks: [Book] { vm.visibleBooks(from: books) }
 
@@ -77,6 +78,10 @@ struct LibraryView: View {
             }
             .sheet(item: $switchSourceBook) { book in
                 RemoteSourceSwitchView(book: book)
+                    .environmentObject(appSettings)
+            }
+            .sheet(item: $refreshCatalogBook) { book in
+                RemoteCatalogRefreshView(book: book)
                     .environmentObject(appSettings)
             }
             .alert("导入提示", isPresented: Binding(get: { vm.alertMessage != nil },
@@ -411,6 +416,9 @@ struct LibraryView: View {
                 }
                 if book.isRemote {
                     // 只有远程书籍能换源；TXT / EPUB 没有来源可换。
+                    menuRow("刷新目录", icon: "arrow.clockwise") {
+                        refreshCatalogBook = book
+                    }
                     menuRow("更换书源", icon: "arrow.triangle.2.circlepath") {
                         switchSourceBook = book
                     }

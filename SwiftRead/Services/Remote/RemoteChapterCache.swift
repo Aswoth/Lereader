@@ -27,6 +27,29 @@ enum RemoteChapterCacheDisk {
                                                  isDirectory: true)
         try? FileManager.default.removeItem(at: folder)
     }
+
+    /// 只清理本书中「已不在新目录里」的章节缓存。
+    ///
+    /// 目录刷新后，改名/换址的章节会得到新的缓存键，旧文件再也没人引用；这里按新目录的
+    /// id 集合反推出应保留的文件名，其余 `.txt` 才删。作用范围限定在本书的 folder，
+    /// 不会碰到其他书、也不会碰到同书不同书源。
+    /// - Returns: 实际删除的文件数。
+    @discardableResult
+    static func prune(link: RemoteBookLink, keeping chapterIDs: Set<String>, root: URL? = nil) -> Int {
+        let folder = (root ?? self.root).appendingPathComponent(RemoteChapterCache.bookFolder(link: link),
+                                                                isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: folder,
+                                                                      includingPropertiesForKeys: nil) else {
+            return 0
+        }
+        let keep = Set(chapterIDs.map { RemoteChapterCache.fileName(chapterID: $0, link: link) })
+        var removed = 0
+        for file in files where file.pathExtension == "txt" {
+            guard !keep.contains(file.lastPathComponent) else { continue }
+            if (try? FileManager.default.removeItem(at: file)) != nil { removed += 1 }
+        }
+        return removed
+    }
 }
 
 /// 远程章节正文缓存。
@@ -103,6 +126,26 @@ actor RemoteChapterCache {
         memory = memory.filter { !$0.key.hasPrefix(prefix) }
     }
 
+    /// 目录刷新后只清理本书中已失效的章节缓存（旧文件保留会给下一次刷新留下脏数据）。
+    ///
+    /// 与 `removeCache` 的区别：这里只删「不在新目录里」的章节，URL 与请求参数都没变的章节
+    /// 缓存继续复用，不会因为刷新一次就把整本书的正文重新下载一遍。
+    /// - Returns: 内存中移除的条目数（磁盘删除数见返回值 `diskRemoved`）。
+    @discardableResult
+    func prune(link: RemoteBookLink, keeping chapterIDs: Set<String>) -> (memory: Int, diskRemoved: Int) {
+        let prefix = "\(link.sourceURL)|\(link.bookURL)|"
+        var removed = 0
+        for key in memory.keys where key.hasPrefix(prefix) {
+            let chapterID = String(key.dropFirst(prefix.count))
+            if !chapterIDs.contains(chapterID) {
+                memory.removeValue(forKey: key)
+                removed += 1
+            }
+        }
+        let disk = RemoteChapterCacheDisk.prune(link: link, keeping: chapterIDs, root: directory)
+        return (removed, disk)
+    }
+
     /// 供测试观察内存命中情况。
     func cachedText(for chapter: RemoteChapter, link: RemoteBookLink) -> String? {
         memory[Self.cacheKey(chapter: chapter, link: link)]?.text
@@ -111,7 +154,11 @@ actor RemoteChapterCache {
     // MARK: - 键与磁盘
 
     static func cacheKey(chapter: RemoteChapter, link: RemoteBookLink) -> String {
-        "\(link.sourceURL)|\(link.bookURL)|\(chapter.id)"
+        cacheKey(chapterID: chapter.id, link: link)
+    }
+
+    static func cacheKey(chapterID: String, link: RemoteBookLink) -> String {
+        "\(link.sourceURL)|\(link.bookURL)|\(chapterID)"
     }
 
     static func bookFolder(link: RemoteBookLink) -> String {
@@ -121,6 +168,11 @@ actor RemoteChapterCache {
     static func fileURL(key: String, link: RemoteBookLink, root: URL) -> URL {
         root.appendingPathComponent(bookFolder(link: link), isDirectory: true)
             .appendingPathComponent(digest(key) + ".txt")
+    }
+
+    /// 某章在这本书的缓存目录里的文件名。
+    static func fileName(chapterID: String, link: RemoteBookLink) -> String {
+        digest(cacheKey(chapterID: chapterID, link: link)) + ".txt"
     }
 
     private static func digest(_ text: String) -> String {

@@ -98,6 +98,9 @@ final class ReaderViewModel: ObservableObject {
     /// 排版代次：跳章/重排会自增，旧的后台排版结果不会覆盖新的阅读位置。
     private var layoutGeneration = 0
     private var hasLoaded = false
+    /// 打开时旧章节键已不在目录里：此时按索引落到了一个「替代章节」，
+    /// 但不能把这个替代章节的键写回书架，否则原进度就再也找不回来了（刷新目录会用到它）。
+    private var preserveStoredChapterKey = false
     private var sessionStart = Date()
     private var savedTime: TimeInterval = 0
     private var settingsCancellable: AnyCancellable?
@@ -207,6 +210,8 @@ final class ReaderViewModel: ObservableObject {
                     currentChapter = matched
                 } else {
                     currentChapter = stored
+                    // 目录变了、原章节已不存在：保留原章节键，等用户主动跳章或刷新目录再更新。
+                    preserveStoredChapterKey = book.isRemote && !book.remoteChapterKey.isEmpty
                 }
             }
             if book.isRemote, context != nil, book.remoteChapterCount != chapters.count {
@@ -549,6 +554,7 @@ final class ReaderViewModel: ObservableObject {
             return
         }
         currentChapter = targetChapter
+        preserveStoredChapterKey = false
         currentPage = min(max(page, 0), ranges.count - 1)
         if searchHighlight != nil { searchHighlight = nil }
         chapterErrorText = nil
@@ -576,6 +582,7 @@ final class ReaderViewModel: ObservableObject {
             ?? ranges.firstIndex(where: { $0.location >= characterOffset })
             ?? (ranges.count - 1)
         currentChapter = targetChapter
+        preserveStoredChapterKey = false
         currentPage = min(max(index, 0), ranges.count - 1)
         contentUnavailable = false
         refreshCurrentPage()
@@ -676,6 +683,9 @@ final class ReaderViewModel: ObservableObject {
 
     private func saveProgress(immediate: Bool) {
         guard let context else { return }
+        // 目录变了、原章节已不存在：当前落点是「替代章节」，写回书架会把原进度真的丢掉。
+        // 等用户翻页/跳章（确定位置）后再记录，刷新目录也才有依据可迁移。
+        guard !preserveStoredChapterKey else { return }
         let location = ReadingLocation(chapterIndex: currentChapter,
                                        pageIndex: currentPage,
                                        characterOffset: currentPageRange?.location ?? 0,
@@ -888,6 +898,7 @@ final class ReaderViewModel: ObservableObject {
     func updateScrollProgress(chapter: Int, ratio: Double) {
         scrollRatio = ratio
         currentChapter = min(max(chapter, 0), max(chapters.count - 1, 0))
+        preserveStoredChapterKey = false
         let chapterCount = max(chapters.count, 1)
         let overall = (Double(currentChapter) + ratio) / Double(chapterCount)
         progress = min(max(overall, 0), 1)

@@ -40,6 +40,7 @@ enum BookFileStore {
         }
         TXTIndexStore.remove(bookID: book.id)
         ChapterLayoutStore.remove(bookID: book.id)
+        RemoteCatalogStore.remove(bookID: book.id)
         if let link = book.remoteLink {
             RemoteChapterCacheDisk.remove(link: link)
         }
