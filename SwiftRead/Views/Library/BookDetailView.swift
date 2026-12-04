@@ -52,11 +52,17 @@ struct BookDetailView: View {
     private var coverHeader: some View {
         ZStack {
             if let image = CoverImageCache.image(for: book) {
-                // 背景用同一张封面模糊铺底，避免出现「一张小图浮在空白上」。
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // 背景用同一张封面模糊铺底。
+                // 用 Color 撑满卡片、图片放在 background 里，图片才会被提议整块尺寸；
+                // 直接把 scaledToFill 的 Image 放进 ZStack 会按自身比例缩成一条，两侧露出页面底色。
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 238)
+                    .background {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    }
                     .clipped()
                     .blur(radius: 26, opaque: true)
                     .overlay(Color.black.opacity(0.22))

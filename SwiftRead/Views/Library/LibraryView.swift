@@ -25,7 +25,6 @@ struct LibraryView: View {
     @State private var pressedBookID: UUID?
     /// 长按后弹出的书籍菜单（自定义卡片，避免系统 contextMenu 把整块 cell 抬起）。
     @State private var menuBook: Book?
-    @State private var switchSourceBook: Book?
     /// 正在查看详情的书籍（本地书）。
     @State private var detailBook: Book?
     @State private var refreshCatalogBook: Book?
@@ -79,12 +78,13 @@ struct LibraryView: View {
                     .environmentObject(appSettings)
             }
             .sheet(item: $detailBook) { book in
-                BookDetailView(book: book)
-                    .environmentObject(appSettings)
-            }
-            .sheet(item: $switchSourceBook) { book in
-                RemoteSourceSwitchView(book: book)
-                    .environmentObject(appSettings)
+                if book.isRemote {
+                    RemoteShelfDetailView(book: book)
+                        .environmentObject(appSettings)
+                } else {
+                    BookDetailView(book: book)
+                        .environmentObject(appSettings)
+                }
             }
             .sheet(item: $refreshCatalogBook) { book in
                 RemoteCatalogRefreshView(book: book)
@@ -413,10 +413,7 @@ struct LibraryView: View {
 
                 Divider().opacity(0.55)
 
-                // 远程书籍的详情与换源在 C3 实现，这里只对本地书开放。
-                if !book.isRemote {
-                    menuRow("书籍详情", icon: "info.circle") { openDetail(book) }
-                }
+                menuRow("书籍详情", icon: "info.circle") { openDetail(book) }
                 menuRow(book.isFavorite ? "取消收藏" : "收藏",
                         icon: book.isFavorite ? "star.slash" : "star") {
                     LibraryStore.toggleFavorite(book, context: context)
@@ -429,9 +426,6 @@ struct LibraryView: View {
                     // 只有远程书籍能换源；TXT / EPUB 没有来源可换。
                     menuRow("刷新目录", icon: "arrow.clockwise") {
                         refreshCatalogBook = book
-                    }
-                    menuRow("更换书源", icon: "arrow.triangle.2.circlepath") {
-                        switchSourceBook = book
                     }
                 }
                 Divider().opacity(0.55).padding(.leading, 16)

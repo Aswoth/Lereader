@@ -2092,6 +2092,60 @@ struct UnitTests {
             addedDate: added, lastReadDate: read, progress: 1.8, hasStarted: true), timeZone: beijing)
         check("进度上限截断", clamped.progressText, "100%")
 
+        // 14. 自动换源策略：候选筛选、同书判断、匹配质量、择优
+        check("当前来源不能作为候选",
+              "\(AutoSourceSwitchPolicy.isSelectableSource(url: "https://a.com", currentURL: "https://a.com", enabled: true, searchable: true))", "false")
+        check("禁用书源不能作为候选",
+              "\(AutoSourceSwitchPolicy.isSelectableSource(url: "https://b.com", currentURL: "https://a.com", enabled: false, searchable: true))", "false")
+        check("不可搜索书源不能作为候选",
+              "\(AutoSourceSwitchPolicy.isSelectableSource(url: "https://b.com", currentURL: "https://a.com", enabled: true, searchable: false))", "false")
+        check("其他可搜索书源可作为候选",
+              "\(AutoSourceSwitchPolicy.isSelectableSource(url: "https://b.com", currentURL: "https://a.com", enabled: true, searchable: true))", "true")
+        check("大小写与空白不影响来源比对",
+              "\(AutoSourceSwitchPolicy.isSelectableSource(url: " https://A.com ", currentURL: "https://a.com", enabled: true, searchable: true))", "false")
+
+        check("同名同作者判为同一本书",
+              "\(AutoSourceSwitchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "斗破苍穹", otherAuthor: "天蚕土豆"))", "true")
+        check("书名带标点仍判为同一本",
+              "\(AutoSourceSwitchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "斗破苍穹（全本）", otherAuthor: "天蚕土豆"))", "true")
+        check("同名不同作者判为不同书",
+              "\(AutoSourceSwitchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "斗破苍穹", otherAuthor: "某同人作者"))", "false")
+        check("不同书名判为不同书",
+              "\(AutoSourceSwitchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "武动乾坤", otherAuthor: "天蚕土豆"))", "false")
+        check("作者缺失时只比书名",
+              "\(AutoSourceSwitchPolicy.sameBook(title: "斗破苍穹", author: "", otherTitle: "斗破苍穹", otherAuthor: "天蚕土豆"))", "true")
+        check("作者带「著」不影响比对",
+              "\(AutoSourceSwitchPolicy.sameBook(title: "A", author: "天蚕土豆", otherTitle: "A", otherAuthor: "天蚕土豆著"))", "true")
+
+        func candidate(_ kind: ChapterMatchKind, _ confidence: Double, _ count: Int) -> AutoSourceSwitchPolicy.Candidate {
+            AutoSourceSwitchPolicy.Candidate(sourceName: "源", sourceURL: "https://x.com",
+                                             chapterCount: count, matchKind: kind, confidence: confidence)
+        }
+        check("精确匹配且章数接近可接受",
+              "\(AutoSourceSwitchPolicy.accepts(candidate(.exact, 1.0, 1663), originChapterCount: 1655))", "true")
+        check("规范化匹配可接受",
+              "\(AutoSourceSwitchPolicy.accepts(candidate(.normalized, 0.9, 1660), originChapterCount: 1655))", "true")
+        check("模糊匹配一律拒绝",
+              "\(AutoSourceSwitchPolicy.accepts(candidate(.fuzzy, 0.95, 1650), originChapterCount: 1655))", "false")
+        check("歧义匹配一律拒绝",
+              "\(AutoSourceSwitchPolicy.accepts(candidate(.ambiguous, 0.9, 1600), originChapterCount: 1655))", "false")
+        check("可信度不足拒绝",
+              "\(AutoSourceSwitchPolicy.accepts(candidate(.exact, 0.5, 1655), originChapterCount: 1655))", "false")
+        check("同名但章数差异过大拒绝",
+              "\(AutoSourceSwitchPolicy.accepts(candidate(.exact, 1.0, 356), originChapterCount: 1655))", "false")
+        check("章数为 0 拒绝",
+              "\(AutoSourceSwitchPolicy.accepts(candidate(.exact, 1.0, 0), originChapterCount: 1655))", "false")
+
+        let bestTwo = AutoSourceSwitchPolicy.best(from: [candidate(.normalized, 0.9, 1600),
+                                                        candidate(.exact, 1.0, 1655)],
+                                                  originChapterCount: 1655)
+        check("多个候选取评分最高", bestTwo?.matchKind.rawValue ?? "nil", "exact")
+        let bestNone = AutoSourceSwitchPolicy.best(from: [candidate(.fuzzy, 0.9, 1655)],
+                                                   originChapterCount: 1655)
+        check("无合格候选返回空", bestNone == nil ? "nil" : "some", "nil")
+        check("章节数差异计算", String(format: "%.2f", AutoSourceSwitchPolicy.chapterCountDelta(target: 1600, origin: 2000)), "0.20")
+        check("章节数缺失时差异为 1", String(format: "%.2f", AutoSourceSwitchPolicy.chapterCountDelta(target: 0, origin: 100)), "1.00")
+
         // 13. 首末章挑选：跳过封面、封底与前置内容
         let jianlai = ["剑来", "知我", "剑来", "少年无恙", "浩然天下堪舆图",
                        "第一卷 笼中雀", "第一章 惊蛰", "第二章 开门",
