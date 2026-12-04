@@ -20,6 +20,8 @@ cp "$ROOT/SwiftRead/Services/Remote/RemoteCatalogDiff.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Services/Remote/RemoteCatalogRefresh.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Views/Discover/MultiSourceSearchViewModel.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Services/FontWeightLogic.swift" "$WORK/"
+cp "$ROOT/SwiftRead/EPUBParser/EPUBPath.swift" "$WORK/"
+cp "$ROOT/SwiftRead/EPUBParser/EPUBImageSource.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Services/BookSource/"{LegadoCompat,XPathEngine,JsoupBridge,BookSourceVariableStore,BookSourceRuntime,ContentQuality,HTMLEngine,LegadoRuleEngine,LegadoJavaScriptEngine,BookSourceNetwork,BookSourceService,BookSourceMaintenance,BookSourceParser,BookSourceStore}.swift "$WORK/"
 cp "$ROOT/tools/source-compat/tests/UnitTests.swift" "$WORK/"
 

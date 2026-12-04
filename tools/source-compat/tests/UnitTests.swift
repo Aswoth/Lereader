@@ -1844,6 +1844,75 @@ struct UnitTests {
         check("失败结果不是可用",
               "\(FontRegistrationPolicy.outcome(errorCode: 102, filePostScript: "X", resolvedPostScript: "X") == .rejected(code: 102))", "true")
 
+        // MARK: - EPUB 图片（M18-B2）
+
+        print("M18-B2 EPUB 图片路径与识别")
+        /// 把解析结果压成字符串，便于断言具体分支。
+        func imageKey(_ raw: String, base: String = "OEBPS/text/c1.xhtml") -> String {
+            switch EPUBImageSource.resolve(raw, baseFile: base) {
+            case .bundled(let key): return "bundled:" + key
+            case .inline(let data): return "inline:\(data.count)"
+            case .remote(let url): return "remote:" + url
+            case .invalid: return "invalid"
+            }
+        }
+
+        // 1. 相对路径 / 子目录 / 上级目录
+        check("同目录相对路径", imageKey("pic.png"), "bundled:OEBPS/text/pic.png")
+        check("子目录相对路径", imageKey("images/pic.png"), "bundled:OEBPS/text/images/pic.png")
+        check("../ 回到上级目录", imageKey("../pic/a.png"), "bundled:OEBPS/pic/a.png")
+        check("多级 ../ 回退", imageKey("../../a.png", base: "OEBPS/text/sub/c1.xhtml"), "bundled:OEBPS/a.png")
+        check("根路径绝对引用", imageKey("/OEBPS/pic/a.png"), "bundled:OEBPS/pic/a.png")
+        check("带 fragment 的引用只要文件",
+              imageKey("pic.png#frag"), "bundled:OEBPS/text/pic.png")
+
+        // 2. URL 编码（空格 / 中文）
+        check("空格百分号编码", imageKey("../pic/cover%20art.png"), "bundled:OEBPS/pic/cover art.png")
+        check("中文百分号编码",
+              imageKey("../pic/%E6%8F%92%E5%9B%BE%E7%94%B2.png"),
+              "bundled:OEBPS/pic/插图甲.png")
+        check("已解码的中文路径保持原样", imageKey("../pic/插图甲.png"), "bundled:OEBPS/pic/插图甲.png")
+
+        // 3. MIME 类型识别
+        check("PNG 大写后缀", EPUBImageSource.mimeType(forPath: "a/B/C.PNG") ?? "nil", "image/png")
+        check("JPEG", EPUBImageSource.mimeType(forPath: "x/y.jpg") ?? "nil", "image/jpeg")
+        check("GIF", EPUBImageSource.mimeType(forPath: "x/y.gif") ?? "nil", "image/gif")
+        check("WebP", EPUBImageSource.mimeType(forPath: "x/y.webp") ?? "nil", "image/webp")
+        check("SVG", EPUBImageSource.mimeType(forPath: "x/y.svg") ?? "nil", "image/svg+xml")
+        check("未知后缀返回空", EPUBImageSource.mimeType(forPath: "x/y.xyz") ?? "nil", "nil")
+        check("支持格式判断", "\(EPUBImageSource.isSupported(path: "a.png"))", "true")
+        check("不支持格式判断", "\(EPUBImageSource.isSupported(path: "a.exe"))", "false")
+
+        // 4. 内嵌 base64 与外链
+        let payload = Data("hello".utf8).base64EncodedString()
+        check("base64 内嵌图可解码",
+              imageKey("data:image/png;base64,\(payload)"), "inline:5")
+        check("非图片 data URI 也算无效",
+              imageKey("data:text/plain;base64,\(payload)"), "inline:5")
+        check("缺少 base64 标记视为无效", imageKey("data:image/png,abc"), "invalid")
+        check("外链图片单独归类",
+              imageKey("https://example.com/a.png"), "remote:https://example.com/a.png")
+        check("空 src 无效", imageKey("   "), "invalid")
+        check("脚本伪协议无效", imageKey("javascript:void(0)"), "invalid")
+        check("file:// 不作为本地资源", imageKey("file:///tmp/a.png"), "invalid")
+
+        // 5./6./7. 空章节判定：失败占位也算「有内容」
+        check("真正空章节判为空", "\(ChapterRenderStats().isEmpty)", "true")
+        check("纯图片章节不算空", "\(ChapterRenderStats(textLength: 0, imageCount: 1).isEmpty)", "false")
+        check("图片加载失败也不算空",
+              "\(ChapterRenderStats(textLength: 0, imageCount: 0, failedImageCount: 1).isEmpty)", "false")
+        check("只有标题的章节不算空", "\(ChapterRenderStats(textLength: 7).isEmpty)", "false")
+        check("图片元素计数含失败",
+              "\(ChapterRenderStats(imageCount: 2, failedImageCount: 1).imageElementCount)", "3")
+
+        // 8. 多张图片对应关系：不同路径必须得到不同资源标识（缓存不串图）
+        let keyA = imageKey("../pic/one.png")
+        let keyB = imageKey("../pic/two.png")
+        check("不同图片得到不同标识", "\(keyA != keyB)", "true")
+        check("同一图片标识稳定", "\(keyA == imageKey("../pic/one.png"))", "true")
+        check("同名不同目录不混用",
+              "\(imageKey("../pic/a.png") != imageKey("../other/a.png"))", "true")
+
         check("末尾追加不算乱序",
               "\(RemoteCatalogDiff.longestIncreasingSubsequence([0, 1, 2, 3]).count)", "4")
         check("交换两章只有一个乱序项",

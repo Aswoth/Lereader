@@ -27,6 +27,8 @@ struct ReaderContainerView: View {
     @State private var lastSize: CGSize = .zero
     @State private var didLoad = false
     @State private var originalBrightness: CGFloat?
+    /// 正在全屏查看的插图；非 nil 时阅读器手势被全屏层完全接管。
+    @State private var imagePreview: ReaderImagePreview?
 
     init(book: Book, startChapter: Int? = nil, startOffset: Int? = nil) {
         self.book = book
@@ -131,6 +133,19 @@ struct ReaderContainerView: View {
             .presentationBackground(vm.theme.background)
             .presentationDragIndicator(.visible)
         }
+        .fullScreenCover(item: $imagePreview) { preview in
+            FullScreenImageViewer(preview: preview,
+                                  loadHighResolution: { source in
+                                      await vm.fullScreenImage(for: source)
+                                  },
+                                  onClose: {
+                                      imagePreview = nil
+                                  })
+            .onDisappear {
+                // 关闭后释放高清缓存；阅读位置与进度不经过这里，保持原样。
+                vm.releaseFullScreenImageCache()
+            }
+        }
         .sheet(isPresented: $showSettings, onDismiss: {
             // 关闭设置后立即隐藏工具栏，避免遮住正文底部。
             vm.showChrome = false
@@ -211,6 +226,9 @@ struct ReaderContainerView: View {
                              },
                              onSelectionMenuDismiss: {
                                  if selectionMenu != nil { selectionMenu = nil }
+                             },
+                             onImageTap: { preview, _ in
+                                 presentImage(preview)
                              })
                 .padding(.top, insets.top)
                 .padding(.bottom, insets.bottom)
@@ -223,6 +241,8 @@ struct ReaderContainerView: View {
                 presentSelectionMenu(text: text, range: range, anchor: anchor, canAddNote: canAddNote)
             }, onSelectionMenuDismiss: {
                 if selectionMenu != nil { selectionMenu = nil }
+            }, onImageTap: { preview, _ in
+                presentImage(preview)
             })
         }
     }
@@ -609,6 +629,16 @@ struct ReaderContainerView: View {
                           leading: max(insets.left, fallback.leading),
                           bottom: max(insets.bottom, fallback.bottom),
                           trailing: max(insets.right, fallback.trailing))
+    }
+
+    /// 打开全屏插图：先收起工具栏与选区，避免叠在图片上；
+    /// 全屏层是独立的模态视图，阅读器的翻页/滑动手势在查看期间不会收到事件。
+    private func presentImage(_ preview: ReaderImagePreview) {
+        selectionMenu = nil
+        if vm.showChrome {
+            withAnimation(.easeInOut(duration: 0.18)) { vm.showChrome = false }
+        }
+        imagePreview = preview
     }
 
     private func updateBrightness() {        guard vm.settings.brightnessFollowTheme || appSettings.dimBrightnessInDarkTheme else {

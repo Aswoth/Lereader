@@ -87,6 +87,8 @@ struct PageTextView: UIViewRepresentable {
     let selectionEnabled: Bool
     let dictionaryEnabled: Bool
     let onTap: (CGPoint, CGSize) -> Void
+    /// 点中插图：回传图片、资源标识和它在视图里的位置（用于来源动画）。
+    var onImageTap: ((ReaderImagePreview, CGRect) -> Void)? = nil
     let onNote: (NSRange) -> Void
     let onPurify: (String) -> Void
     let onMenuRequest: (String, NSRange, CGRect?) -> Void
@@ -415,6 +417,12 @@ struct PageTextView: UIViewRepresentable {
                 return
             }
             let point = gesture.location(in: textView)
+            // 插图优先：命中图片就打开全屏，不再触发翻页/工具栏。
+            if let onImageTap = parent.onImageTap,
+               let hit = PageImageHitTest.hit(at: point, in: textView) {
+                onImageTap(ReaderImagePreview(image: hit.image, source: hit.source), hit.rect)
+                return
+            }
             parent.onTap(point, textView.bounds.size)
         }
 

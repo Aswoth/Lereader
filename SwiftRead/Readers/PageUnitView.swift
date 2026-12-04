@@ -23,6 +23,7 @@ struct PageUnitView: View {
     let onMenuDismiss: () -> Void
     let onSelectionChanged: (Bool) -> Void
     let onChromeTap: () -> Void
+    var onImageTap: ((ReaderImagePreview, CGRect) -> Void)? = nil
 
     private var horizontalPadding: CGFloat { 16 }
 
@@ -51,6 +52,7 @@ struct PageUnitView: View {
                                  selectionEnabled: settings.textSelectionEnabled,
                                  dictionaryEnabled: settings.dictionaryEnabled,
                                  onTap: onTap,
+                                 onImageTap: onImageTap,
                                  onNote: onNote,
                                  onPurify: onPurify,
                                  onMenuRequest: onMenuRequest,

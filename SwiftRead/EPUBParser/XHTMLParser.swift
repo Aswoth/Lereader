@@ -188,6 +188,10 @@ final class XHTMLParser {
         let attributed: NSAttributedString
         let anchors: [String: Int]
         let hasHeading: Bool
+        /// 成功载入的图片数。
+        let imageCount: Int
+        /// 引用存在但读不出来的图片数（已用占位图代替）。
+        let failedImageCount: Int
     }
 
     private struct InlineState {
@@ -199,15 +203,23 @@ final class XHTMLParser {
         var previousScale: Double
     }
 
+    /// 单张图片的载入结果。失败也要显式返回，不能静默丢弃，
+    /// 否则纯图片章节会变成「空章节」。
+    enum ImageLoadResult {
+        case loaded(UIImage, source: String?)
+        case failed(source: String)
+        case ignored
+    }
+
     private let baseStylesheet: CSSStylesheet
     private let maxImageWidth: CGFloat
-    private let imageLoader: (String) -> UIImage?
+    private let imageLoader: (String) -> ImageLoadResult
     /// 正文文本节点净化转换器。只作用于文本节点，不接触标签与属性。
     private let textTransform: ((String) -> String)?
 
     init(stylesheet: CSSStylesheet,
          maxImageWidth: CGFloat = 520,
-         imageLoader: @escaping (String) -> UIImage?,
+         imageLoader: @escaping (String) -> ImageLoadResult,
          textTransform: ((String) -> String)? = nil) {
         self.baseStylesheet = stylesheet
         self.maxImageWidth = maxImageWidth
@@ -252,6 +264,8 @@ final class XHTMLParser {
         var widthScale: CGFloat = 1
         var widthStack: [CGFloat] = []
         var hasHeading = false
+        var imageCount = 0
+        var failedImageCount = 0
 
         func appendText(_ text: String) {
             guard hiddenCount == 0, ignoreDepth == 0, !text.isEmpty else { return }
@@ -320,9 +334,29 @@ final class XHTMLParser {
                     flush()
                     // 图片宽度 = 所在容器宽度比例 × 图片自身 CSS 宽度比例。
                     let fraction = widthScale * CGFloat(style.widthPercent ?? 1)
-                    if let src = attributes["src"] ?? attributes["xlink:href"] ?? attributes["href"],
-                       let image = imageLoader(src) {
-                        builder.addImage(image, maxWidth: maxImageWidth, widthFraction: fraction)
+                    let src = attributes["src"] ?? attributes["xlink:href"] ?? attributes["href"]
+                    if hiddenCount == 0, ignoreDepth == 0, let src, !src.isEmpty {
+                        switch imageLoader(src) {
+                        case .loaded(let image, let source):
+                            builder.addImage(image,
+                                             maxWidth: maxImageWidth,
+                                             widthFraction: fraction,
+                                             source: source)
+                            imageCount += 1
+                        case .failed(let source):
+                            // 保留占位并标注来源，章节里「有图但读不出来」不再等于「没有内容」。
+                            let width = maxImageWidth * min(max(fraction, 0.05), 1)
+                            let placeholder = EPUBImageDecoder.placeholder(width: width,
+                                                                           message: "图片无法显示")
+                            builder.addImage(placeholder,
+                                             maxWidth: maxImageWidth,
+                                             widthFraction: fraction,
+                                             source: source,
+                                             failed: true)
+                            failedImageCount += 1
+                        case .ignored:
+                            break
+                        }
                     }
                     continue
                 }
@@ -469,7 +503,11 @@ final class XHTMLParser {
 
         flush()
         let result = builder.build()
-        return Output(attributed: result.attributed, anchors: result.anchors, hasHeading: hasHeading)
+        return Output(attributed: result.attributed,
+                      anchors: result.anchors,
+                      hasHeading: hasHeading,
+                      imageCount: imageCount,
+                      failedImageCount: failedImageCount)
     }
 
     static func classes(of raw: String?) -> [String] {

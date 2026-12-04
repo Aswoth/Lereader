@@ -19,6 +19,8 @@ final class EPUBDocument: BookDocument {
     private let chapterIndexByPath: [String: Int]
     private var contentCache: [String: ChapterContent] = [:]
     private var imageCache: [String: UIImage] = [:]
+    /// 全屏查看用的高清图缓存，条目很少，关闭查看器时清空。
+    private var fullScreenImageCache: [String: UIImage] = [:]
     private var textPurifier: ((String) -> String)?
 
     func setTextPurifier(_ purifier: ((String) -> String)?) {
@@ -268,7 +270,8 @@ final class EPUBDocument: BookDocument {
         let parser = XHTMLParser(stylesheet: stylesheet,
                                  maxImageWidth: 540,
                                  imageLoader: { [weak self] source in
-                                     self?.image(for: source, relativeTo: href)
+                                     self?.imageResult(for: source, relativeTo: href)
+                                         ?? .failed(source: source)
                                  },
                                  textTransform: textPurifier)
         let output = parser.parse(html)
@@ -303,14 +306,54 @@ final class EPUBDocument: BookDocument {
         return content
     }
 
-    private func image(for source: String, relativeTo baseFile: String) -> UIImage? {
-        guard !source.isEmpty, !source.hasPrefix("data:") else { return nil }
-        let path = EPUBPath.resolve(source, relativeTo: baseFile)
-        if let cached = imageCache[path] { return cached }
-        guard let data = try? zip.data(for: path), let image = UIImage(data: data) else { return nil }
-        if imageCache.count > 24 { imageCache.removeAll() }
-        imageCache[path] = image
+    // MARK: - 图片
+
+    /// 正文内联图：按需读取、按最长边降采样后缓存。
+    private func imageResult(for source: String, relativeTo baseFile: String) -> XHTMLParser.ImageLoadResult {
+        switch EPUBImageSource.resolve(source, baseFile: baseFile) {
+        case .invalid:
+            // 空 src、脚本伪协议等不是真正的图片引用，不占版面。
+            return .ignored
+        case .remote(let url):
+            // EPUB 规范不允许外链图片，实际存在时也不可能离线读到，给出占位而不是静默丢弃。
+            return .failed(source: url)
+        case .inline(let data):
+            guard let image = EPUBImageDecoder.decode(data, maxPixelSize: EPUBImageDecoder.inlineMaxPixelSize) else {
+                return .failed(source: "data:image")
+            }
+            // 内嵌图没有可再次读取的路径，全屏查看直接用已解码的这张。
+            return .loaded(image, source: nil)
+        case .bundled(let key):
+            let cacheKey = "\(key)|\(EPUBImageDecoder.inlineMaxPixelSize)"
+            if let cached = imageCache[cacheKey] {
+                return .loaded(cached, source: key)
+            }
+            guard let data = try? zip.data(for: key) else {
+                return .failed(source: key)
+            }
+            guard let image = EPUBImageDecoder.decode(data, maxPixelSize: EPUBImageDecoder.inlineMaxPixelSize) else {
+                return .failed(source: key)
+            }
+            if imageCache.count > 24 { imageCache.removeAll() }
+            imageCache[cacheKey] = image
+            return .loaded(image, source: key)
+        }
+    }
+
+    /// 全屏查看时按需取更大的版本；读不到时返回 nil，由界面沿用内联图。
+    func image(forResolvedKey key: String, maxPixelSize: Int) async -> UIImage? {
+        let cacheKey = "\(key)|\(maxPixelSize)"
+        if let cached = fullScreenImageCache[cacheKey] { return cached }
+        guard let data = try? zip.data(for: key),
+              let image = EPUBImageDecoder.decode(data, maxPixelSize: maxPixelSize) else { return nil }
+        if fullScreenImageCache.count > 4 { fullScreenImageCache.removeAll() }
+        fullScreenImageCache[cacheKey] = image
         return image
+    }
+
+    /// 关闭全屏查看后释放高清缓存。
+    func releaseFullScreenImages() {
+        fullScreenImageCache.removeAll()
     }
 
     static func rootfilePath(in containerXML: String) -> String? {

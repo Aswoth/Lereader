@@ -540,6 +540,20 @@ final class ReaderViewModel: ObservableObject {
         }
     }
 
+    // MARK: - 插图
+
+    /// 全屏查看：优先取更高分辨率的原图，取不到时由调用方沿用内联图。
+    func fullScreenImage(for source: String?) async -> UIImage? {
+        guard let source, !source.isEmpty else { return nil }
+        return await document?.image(forResolvedKey: source,
+                                     maxPixelSize: EPUBImageDecoder.fullScreenMaxPixelSize)
+    }
+
+    /// 关闭全屏查看后释放临时高清缓存。
+    func releaseFullScreenImageCache() {
+        document?.releaseFullScreenImages()
+    }
+
     func jumpTo(chapter: Int, page: Int) async {
         let targetChapter = min(max(chapter, 0), max(chapters.count - 1, 0))
         layoutGeneration &+= 1

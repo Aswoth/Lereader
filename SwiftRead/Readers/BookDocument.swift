@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 @MainActor
 protocol BookDocument: AnyObject {
@@ -20,6 +21,10 @@ protocol BookDocument: AnyObject {
     func stableKey(forChapter index: Int) -> String?
     /// 按稳定标识反查章节索引。
     func chapterIndex(forStableKey key: String) -> Int?
+    /// 按资源标识取更高分辨率的插图（全屏查看用）。不支持时返回 nil。
+    func image(forResolvedKey key: String, maxPixelSize: Int) async -> UIImage?
+    /// 释放全屏查看用的临时图片缓存。
+    func releaseFullScreenImages()
 }
 
 extension BookDocument {
@@ -27,4 +32,6 @@ extension BookDocument {
     func setTextPurifier(_ purifier: ((String) -> String)?) {}
     func stableKey(forChapter index: Int) -> String? { nil }
     func chapterIndex(forStableKey key: String) -> Int? { nil }
+    func image(forResolvedKey key: String, maxPixelSize: Int) async -> UIImage? { nil }
+    func releaseFullScreenImages() {}
 }

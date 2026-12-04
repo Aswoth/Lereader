@@ -27,6 +27,10 @@ extension NSAttributedString.Key {
     static let srFontScale = NSAttributedString.Key("SwiftRead.fontScale")
     /// 插图相对正文宽度的比例（来自 EPUB CSS width 百分比）。
     static let srImageWidth = NSAttributedString.Key("SwiftRead.imageWidth")
+    /// 插图在 EPUB 内的资源标识（解析后的路径或内嵌标识），用于按需取高清原图。
+    static let srImageSource = NSAttributedString.Key("SwiftRead.imageSource")
+    /// 该插图是加载失败后的占位图。
+    static let srImageFailed = NSAttributedString.Key("SwiftRead.imageFailed")
 }
 
 struct SemanticRun {
@@ -90,16 +94,26 @@ final class SemanticTextBuilder {
         anchors[id] = storage.length
     }
 
-    func addImage(_ image: UIImage, maxWidth: CGFloat, widthFraction: CGFloat = 1) {
+    func addImage(_ image: UIImage,
+                  maxWidth: CGFloat,
+                  widthFraction: CGFloat = 1,
+                  source: String? = nil,
+                  failed: Bool = false) {
         let maxHeight = maxWidth * 0.92
         let scale = min(1, maxWidth / max(image.size.width, 1), maxHeight / max(image.size.height, 1))
         let attachment = NSTextAttachment()
         attachment.image = image
         attachment.bounds = CGRect(x: 0, y: 0, width: image.size.width * scale, height: image.size.height * scale)
-        let attributes: [NSAttributedString.Key: Any] = [
+        var attributes: [NSAttributedString.Key: Any] = [
             .srRole: TextRole.caption.rawValue,
             .srImageWidth: Double(min(max(widthFraction, 0.05), 1))
         ]
+        if let source, !source.isEmpty {
+            attributes[.srImageSource] = source
+        }
+        if failed {
+            attributes[.srImageFailed] = true
+        }
         if storage.length > 0 {
             storage.append(NSAttributedString(string: "\n", attributes: attributes))
         }

@@ -7,6 +7,7 @@ struct ScrollReaderView: View {
     let onPurifyRequest: (String) -> Void
     let onSelectionMenuRequest: (String, NSRange, CGRect?) -> Void
     let onSelectionMenuDismiss: () -> Void
+    let onImageTap: (ReaderImagePreview, CGRect) -> Void
 
     @State private var content: NSAttributedString?
     @State private var initialOffset = 0
@@ -28,6 +29,7 @@ struct ScrollReaderView: View {
                                    dictionaryEnabled: vm.settings.dictionaryEnabled,
                                    oneHandMode: vm.settings.oneHandMode,
                                    onTap: toggleChrome,
+                                   onImageTap: onImageTap,
                                    onPurify: onPurifyRequest,
                                    onMenuRequest: onSelectionMenuRequest,
                                    onSelectionChanged: { active in
@@ -70,6 +72,7 @@ private struct ScrollableTextView: UIViewRepresentable {
     let dictionaryEnabled: Bool
     let oneHandMode: Bool
     let onTap: () -> Void
+    let onImageTap: (ReaderImagePreview, CGRect) -> Void
     let onPurify: (String) -> Void
     let onMenuRequest: (String, NSRange, CGRect?) -> Void
     let onSelectionChanged: (Bool) -> Void
@@ -141,7 +144,13 @@ private struct ScrollableTextView: UIViewRepresentable {
             guard let textView = gesture.view as? UITextView else { return }
             // 选择文字期间不响应点击，避免选区被清除或误滚动。
             guard textView.selectedRange.length == 0 else { return }
-            let ratio = gesture.location(in: textView).x / max(textView.bounds.width, 1)
+            let location = gesture.location(in: textView)
+            // 插图优先：命中图片就打开全屏，不再切换工具栏或滚动。
+            if let hit = PageImageHitTest.hit(at: location, in: textView) {
+                parent.onImageTap(ReaderImagePreview(image: hit.image, source: hit.source), hit.rect)
+                return
+            }
+            let ratio = location.x / max(textView.bounds.width, 1)
             if parent.oneHandMode {
                 if ratio > 0.30, ratio < 0.70 {
                     parent.onTap()

@@ -9,6 +9,8 @@ struct ReaderPagedView: View {
     let onPurifyRequest: (String) -> Void
     let onSelectionMenuRequest: (String, NSRange, CGRect?, Bool) -> Void
     let onSelectionMenuDismiss: () -> Void
+    /// 点中正文插图：打开全屏查看。
+    let onImageTap: (ReaderImagePreview, CGRect) -> Void
 
     /// 当前翻页进度：0 = 完全停留在当前页，1 = 下一页完全就位。
     /// 唯一的翻页状态源，正文与背景都由它驱动；手指停住，它就不变。
@@ -120,7 +122,8 @@ struct ReaderPagedView: View {
                          if active != selectingText { selectingText = active }
                          if !active { onSelectionMenuDismiss() }
                      },
-                     onChromeTap: toggleChrome)
+                     onChromeTap: toggleChrome,
+                     onImageTap: onImageTap)
             .id("\(snapshot.chapterIndex)-\(snapshot.pageIndex)")
     }
 
