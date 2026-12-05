@@ -34,8 +34,13 @@ enum BookFileStore {
     }
 
     static func deleteFiles(for book: Book) {
-        try? FileManager.default.removeItem(at: storedURL(for: book))
-        if let cover = coverURL(for: book) {
+        // 远程书籍没有本地文件；记录里的文件名不合法（空名/带路径/越界）时一律放弃，
+        // 绝不允许把整个书库目录连同其他书籍的文件一起删掉。
+        if let fileURL = BookFilePathSafety.storedFileDeletionURL(storedFileName: book.storedFileName,
+                                                                  isRemote: book.isRemote) {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+        if let cover = BookFilePathSafety.coverDeletionURL(coverFileName: book.coverFileName ?? "") {
             try? FileManager.default.removeItem(at: cover)
         }
         TXTIndexStore.remove(bookID: book.id)

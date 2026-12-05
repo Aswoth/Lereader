@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 
 
@@ -3366,6 +3367,127 @@ struct UnitTests {
         check("保留：中段标题", dedup("萧炎望着天空。\n第一章 陨落的天才\n继续。"), "萧炎望着天空。\n第一章 陨落的天才\n继续。")
         check("保留：无标题正文", dedup("萧炎望着天空。\n继续。"), "萧炎望着天空。\n继续。")
         check("保留：空标题", dedup("第一章 陨落的天才\n正文", title: "  "), "第一章 陨落的天才\n正文")
+
+        // ===== 19. 书籍删除隔离（P0 数据安全）=====
+        // 背景：远程书 storedFileName 为空串，删除时 storedURL 会解析成整个书库目录，
+        // 一删就把所有本地书文件 + 全部封面一起删掉。这里验证路径安全层与数据库删除隔离。
+        print("\n—— 19. 书籍删除隔离 ——")
+
+        // 19a. 文件路径安全校验：非法/越界文件名一律拒绝生成删除路径
+        let safetyRoot = URL(fileURLWithPath: "/tmp/delete-test-library", isDirectory: true)
+        check("安全层：远程书拒绝删除文件", "\(BookFilePathSafety.storedFileDeletionURL(storedFileName: "", isRemote: true, libraryRoot: safetyRoot) == nil)", "true")
+        check("安全层：空文件名拒绝（旧 Bug 场景）", "\(BookFilePathSafety.storedFileDeletionURL(storedFileName: "", isRemote: false, libraryRoot: safetyRoot) == nil)", "true")
+        check("安全层：上级目录引用拒绝", "\(BookFilePathSafety.storedFileDeletionURL(storedFileName: "../escape.txt", isRemote: false, libraryRoot: safetyRoot) == nil)", "true")
+        check("安全层：子路径拒绝", "\(BookFilePathSafety.storedFileDeletionURL(storedFileName: "sub/x.txt", isRemote: false, libraryRoot: safetyRoot) == nil)", "true")
+        check("安全层：家目录展开拒绝", "\(BookFilePathSafety.storedFileDeletionURL(storedFileName: "~/.zshrc", isRemote: false, libraryRoot: safetyRoot) == nil)", "true")
+        check("安全层：合法文件名放行", "\(BookFilePathSafety.storedFileDeletionURL(storedFileName: "uuid.txt", isRemote: false, libraryRoot: safetyRoot)?.lastPathComponent ?? "")", "uuid.txt")
+        check("安全层：封面越界名拒绝", "\(BookFilePathSafety.coverDeletionURL(coverFileName: "../x.jpg", coversRoot: safetyRoot) == nil)", "true")
+        check("安全层：封面空名拒绝", "\(BookFilePathSafety.coverDeletionURL(coverFileName: "", coversRoot: safetyRoot) == nil)", "true")
+        check("安全层：封面合法名放行", "\(BookFilePathSafety.coverDeletionURL(coverFileName: "uuid.jpg", coversRoot: safetyRoot)?.lastPathComponent ?? "")", "uuid.jpg")
+
+        // 19b. 数据库删除隔离：SwiftData 内存库 + 真实 LibraryStore
+        await MainActor.run {
+            do {
+                let schema = Schema([Book.self, Bookmark.self, Highlight.self, ReadingProgress.self, ReplacementRule.self])
+                let container = try ModelContainer(for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+                let context = ModelContext(container)
+                context.autosaveEnabled = false
+                BookFileStore.reset()
+
+                func shelf(_ title: String, _ format: BookFormat, origin: BookOrigin, source: String) -> Book {
+                    let book = Book(title: title,
+                                    fileName: origin == .remote ? "" : "\(title).\(format.fileExtension)",
+                                    storedFileName: origin == .remote ? "" : "\(UUID().uuidString).\(format.fileExtension)",
+                                    format: format,
+                                    origin: origin)
+                    book.publisher = source
+                    context.insert(book)
+                    context.insert(ReadingProgress(bookID: book.id, chapterIndex: 1))
+                    context.insert(Bookmark(bookID: book.id, chapterIndex: 0, pageIndex: 0, location: 0, chapterTitle: "章一", previewText: "文"))
+                    context.insert(ReplacementRule(name: "r-\(title)-\(source)", findText: "a", replacementText: "b",
+                                                   scope: .currentBook, bookID: book.id.uuidString))
+                    return book
+                }
+
+                func count(origin: BookOrigin? = nil, format: BookFormat? = nil, title: String? = nil) -> Int {
+                    let all = (try? context.fetch(FetchDescriptor<Book>())) ?? []
+                    return all.filter { book in
+                        (origin == nil || book.origin == origin) &&
+                        (format == nil || book.format == format) &&
+                        (title == nil || book.title == title)
+                    }.count
+                }
+                func countModel<T: PersistentModel>(_ type: T.Type) -> Int {
+                    (try? context.fetch(FetchDescriptor<T>()))?.count ?? 0
+                }
+
+                // 测试数据：3 本地 TXT + 3 本地 EPUB + 5 本在线（含同名对）
+                let txtDoupo = shelf("斗破苍穹", .txt, origin: .local, source: "本地")
+                shelf("平凡的世界", .txt, origin: .local, source: "本地")
+                shelf("三体", .txt, origin: .local, source: "本地")
+                shelf("斗破苍穹", .epub, origin: .local, source: "本地")
+                shelf("明朝那些事儿", .epub, origin: .local, source: "本地")
+                let epubHuozhe = shelf("活着", .epub, origin: .local, source: "本地")
+                let remoteDoupoA = shelf("斗破苍穹", .remote, origin: .remote, source: "书源A")
+                let remoteDoupoB = shelf("斗破苍穹", .remote, origin: .remote, source: "书源B")
+                let remoteFanren = shelf("凡人修仙传", .remote, origin: .remote, source: "书源A")
+                shelf("三体", .remote, origin: .remote, source: "书源B")
+                shelf("诡秘之主", .remote, origin: .remote, source: "书源C")
+
+                let beforeRules = countModel(ReplacementRule.self) // 11 本书规则 + 1 全局
+                context.insert(ReplacementRule(name: "global", findText: "a", replacementText: "b", scope: .global))
+                try context.save()
+
+                check("初始：本地 TXT 数量", "\(count(origin: .local, format: .txt))", "3")
+                check("初始：本地 EPUB 数量", "\(count(origin: .local, format: .epub))", "3")
+                check("初始：在线书籍数量", "\(count(origin: .remote))", "5")
+                check("初始：阅读进度数量", "\(countModel(ReadingProgress.self))", "11")
+                check("初始：书签数量", "\(countModel(Bookmark.self))", "11")
+                check("初始：替换规则数量", "\(countModel(ReplacementRule.self))", "12")
+
+                // 删除一本在线书：只允许影响这一本书
+                LibraryStore.delete(remoteDoupoA, context: context)
+                check("删在线书：在线数量 5→4", "\(count(origin: .remote))", "4")
+                check("删在线书：本地 TXT 全部保留", "\(count(origin: .local, format: .txt))", "3")
+                check("删在线书：本地 EPUB 全部保留", "\(count(origin: .local, format: .epub))", "3")
+                check("删在线书：其他在线书保留（同名不同源）", "\(count(origin: .remote, title: "斗破苍穹"))", "1")
+                check("删在线书：与本地同名 TXT 保留", "\(count(origin: .local, format: .txt, title: "斗破苍穹"))", "1")
+                check("删在线书：与本地同名 EPUB 不受影响", "\(count(origin: .local, format: .epub, title: "斗破苍穹"))", "1")
+                check("删在线书：进度只剩该书", "\(countModel(ReadingProgress.self))", "10")
+                check("删在线书：书签只剩该书", "\(countModel(Bookmark.self))", "10")
+                check("删在线书：书籍规则删除 1 条", "\(countModel(ReplacementRule.self))", "11")
+                let globalAlive = ((try? context.fetch(FetchDescriptor<ReplacementRule>())) ?? [])
+                    .contains { $0.scopeRaw == ReplacementScope.global.rawValue }
+                check("删在线书：全局规则保留", "\(globalAlive)", "true")
+                check("删在线书：文件清理只针对该书", "\(BookFileStore.deletedBookIDs)", "[\(remoteDoupoA.id)]")
+                let doupoBAlive = (try? context.fetch(FetchDescriptor<Book>()))?.contains { $0 === remoteDoupoB } ?? false
+                check("删在线书：书源B的同名书仍在", "\(doupoBAlive)", "true")
+
+                // 删除一本本地 TXT：其他本地书与其他在线书不受影响
+                LibraryStore.delete(txtDoupo, context: context)
+                check("删TXT：本地 TXT 3→2", "\(count(origin: .local, format: .txt))", "2")
+                check("删TXT：在线数量不变", "\(count(origin: .remote))", "4")
+                check("删TXT：EPUB 不变", "\(count(origin: .local, format: .epub))", "3")
+                check("删TXT：同名 EPUB 保留", "\(count(origin: .local, format: .epub, title: "斗破苍穹"))", "1")
+
+                // 多选删除：只删明确选中的两本
+                LibraryStore.delete([epubHuozhe, remoteFanren], context: context)
+                check("多选删除：EPUB 3→2", "\(count(origin: .local, format: .epub))", "2")
+                check("多选删除：在线 4→3", "\(count(origin: .remote))", "3")
+                check("多选删除：进度 9→7", "\(countModel(ReadingProgress.self))", "7")
+                check("多选删除：书签 9→7", "\(countModel(Bookmark.self))", "7")
+                check("多选删除：文件清理共 4 次（4 本书）", "\(BookFileStore.deletedBookIDs.count)", "4")
+
+                // 删除后重新打开（新 context）：删除结果正确持久化
+                let fresh = ModelContext(container)
+                let freshBooks = (try? fresh.fetch(FetchDescriptor<Book>())) ?? []
+                check("重开验证：剩余书籍 7 本", "\(freshBooks.count)", "7")
+                check("重开验证：已删书不在库中", "\(freshBooks.contains { $0.title == "活着" || $0.title == "凡人修仙传" })", "false")
+                check("重开验证：同名书两源只剩书源B", "\(freshBooks.filter { $0.title == "斗破苍穹" && $0.origin == .remote }.count)", "1")
+            } catch {
+                check("删除隔离测试环境初始化", "\(error)", "无错误")
+            }
+        }
 
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)

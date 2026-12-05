@@ -30,6 +30,11 @@ enum LibraryStore {
     /// 不会触碰用户通过「文件」App 导入的原始文件。
     private static func removeRecords(for book: Book, context: ModelContext) {
         let bookID = book.id
+        // 删除前验证：bookID 必须唯一定位到当前这条记录。
+        // 出现同 id 多条属于数据异常，终止该书的删除，绝不批量误伤。
+        if let matches = try? context.fetch(FetchDescriptor<Book>(predicate: #Predicate { $0.id == bookID })) {
+            guard matches.count == 1, matches.first === book else { return }
+        }
         BookFileStore.deleteFiles(for: book)
 
         if let bookmarks = try? context.fetch(FetchDescriptor<Bookmark>(predicate: #Predicate { $0.bookID == bookID })) {
