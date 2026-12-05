@@ -1,5 +1,48 @@
 import SwiftUI
 
+#if DEBUG
+/// 临时性能埋点：统计搜索页 body 求值次数与范围解析（rawJSON 反序列化）耗时。
+/// 只在 DEBUG 构建生效，定位完成后保留 body 计数、移除解析计时。
+@MainActor
+final class SearchPerfProbe {
+    static let shared = SearchPerfProbe()
+    var bodyEvals = 0
+    var resolveCalls = 0
+    var resolveTotalMS: Double = 0
+    private var lastReportAt = Date()
+    private var lastReportedBody = 0
+    private var lastReportedResolveMS: Double = 0
+
+    func noteBody() {
+        bodyEvals += 1
+        reportIfNeeded()
+    }
+
+    func measureResolve(_ block: () -> SearchScopeResolution) -> SearchScopeResolution {
+        let start = Date()
+        let result = block()
+        resolveCalls += 1
+        resolveTotalMS += Date().timeIntervalSince(start) * 1000
+        reportIfNeeded()
+        return result
+    }
+
+    private func reportIfNeeded() {
+        let now = Date()
+        let window = now.timeIntervalSince(lastReportAt)
+        guard window >= 5 else { return }
+        let bodyDelta = bodyEvals - lastReportedBody
+        let parseDelta = resolveTotalMS - lastReportedResolveMS
+        lastReportAt = now
+        lastReportedBody = bodyEvals
+        lastReportedResolveMS = resolveTotalMS
+        print("[SearchPerf] body=\(bodyEvals) resolveCalls=\(resolveCalls)"
+              + " window5s: bodies=\(bodyDelta) parse=\(Int(parseDelta))ms"
+              + " parsePerBody=\(bodyDelta > 0 ? String(format: "%.1f", parseDelta / Double(bodyDelta)) : "0")ms")
+    }
+}
+#endif
+
 /// 全局搜索页。
 ///
 /// 独立的 Tab 页面，不是发现页的子页：搜索范围默认「全部已启用书源」，
@@ -23,15 +66,29 @@ struct GlobalSearchView: View {
     private var themeText: Color { accent.legibleOnDark(colorScheme == .dark) }
 
     /// 当前范围能真正请求到的书源（停用 / 删除 / 无搜索规则都会在这里被挡掉）。
-    private var resolution: SearchScopeResolution {
-        SearchScopeResolver.resolve(vm.scope, all: store.sources)
-    }
+    ///
+    /// 缓存而非每次渲染现算：范围解析要对全部书源逐条执行规则探测，
+    /// 而本页常驻 TabView 且订阅了 TabRouter / AppSettings，任何全局状态变化
+    /// 都会触发重渲染——把解析放进渲染路径会让每次 Tab 切换都全量反序列化书源。
+    /// 这里只在范围或书源集合真实变化时重算一次。
+    @State private var resolution: SearchScopeResolution = SearchScopeResolution()
+    @State private var scopeTitle = "全部书源"
 
-    private var scopeTitle: String {
-        SearchScopeResolver.title(for: vm.scope, all: store.sources)
+    private func refreshScopeResolution() {
+        #if DEBUG
+        resolution = SearchPerfProbe.shared.measureResolve {
+            SearchScopeResolver.resolve(vm.scope, all: store.sources)
+        }
+        #else
+        resolution = SearchScopeResolver.resolve(vm.scope, all: store.sources)
+        #endif
+        scopeTitle = SearchScopeResolver.title(for: vm.scope, all: store.sources)
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = SearchPerfProbe.shared.noteBody()
+        #endif
         NavigationStack {
             ZStack {
                 Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
@@ -56,12 +113,17 @@ struct GlobalSearchView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
-            .task { applyPendingScopeIfNeeded() }
+            .task {
+                refreshScopeResolution()
+                applyPendingScopeIfNeeded()
+            }
             .onChange(of: router.searchScopeRequest) { _, _ in applyPendingScopeIfNeeded() }
+            .onChange(of: vm.scope) { _, _ in refreshScopeResolution() }
             .onChange(of: store.sources) { _, _ in
                 // 书源被删除：范围收回「全部书源」，不留一个指向已删除 ID 的选择。
                 let sanitized = SearchScopeResolver.sanitized(vm.scope, all: store.sources)
                 if sanitized != vm.scope { vm.scope = sanitized }
+                refreshScopeResolution()
             }
         }
         .tint(accent)

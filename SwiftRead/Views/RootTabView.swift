@@ -109,6 +109,14 @@ struct RootTabView: View {
             if UserDefaults.standard.bool(forKey: "debugCompatReport") {
                 await BookSourceDiagnostics.shared.run(sources: BookSourceStore.shared.sources)
             }
+            // 免点击诊断入口：模拟器无法注入点击时，用 launch argument 直接打开指定 Tab。
+            if UserDefaults.standard.bool(forKey: "debugOpenSearchTab") {
+                router.selection = .search
+            }
+            // 免点击复现 Tab 往返：每 1.2 秒轮换一次 Tab，用于卡顿对比采样。
+            if UserDefaults.standard.bool(forKey: "debugAutoSwitchTabs") {
+                Task { await autoSwitchTabs(router: router) }
+            }
             #endif
         }
     }
@@ -125,6 +133,28 @@ struct RootTabView: View {
         case .search: GlobalSearchView()
         }
     }
+
+    #if DEBUG
+    /// 诊断辅助：自动轮换 Tab。仅 debugAutoSwitchTabs 启动参数下运行，
+    /// 用于在无法注入点击的环境里复现「反复切 Tab」的采样场景。
+    private func autoSwitchTabs(router: TabRouter) async {
+        let cycle: [RootTab] = UserDefaults.standard.bool(forKey: "debugSkipSearchTab")
+            ? [.library, .settings, .discover]
+            : [.library, .search, .settings, .discover]
+        var index = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(1200))
+            index += 1
+            // MainActor 上挂起后再恢复，恢复时差值 ≈ 本次切 Tab 期间主线程被
+            // 渲染工作占用的时长（含各 Tab 响应 selection 变化的重渲染）。
+            let start = Date()
+            router.selection = cycle[index % cycle.count]
+            await Task.yield()
+            let stall = Date().timeIntervalSince(start) * 1000
+            print("[TabPerf] switch #\(index) -> \(cycle[index % cycle.count]) stall=\(String(format: "%.0f", stall))ms")
+        }
+    }
+    #endif
 
     /// 统一的 URL 入口：
     /// - .json 文件 → 书源导入（不进入书籍导入，避免报「不支持的文件」）

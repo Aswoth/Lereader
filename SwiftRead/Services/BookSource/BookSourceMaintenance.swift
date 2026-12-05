@@ -174,7 +174,18 @@ enum BookSourceMaintenance {
 
     // MARK: - 能力概览
 
+    /// capabilities 的进程内缓存：键包含 rawJSON 指纹，书源定义一变自动失效。
+    ///
+    /// `jsonObject` 每次调用都会把 rawJSON 完整反序列化一遍；搜索范围解析、
+    /// 换源候选、发现页过滤等调用方在列表渲染路径上反复对全部书源调用它，
+    /// 书源一多就会把主线程拖卡。NSCache 线程安全，重复计算也无害。
+    private static let capabilityCache = NSCache<NSString, CapabilityBox>()
+
     static func capabilities(of source: BookSource) -> BookSourceCapabilities {
+        let key = "\(source.id.uuidString)-\(source.rawJSON.hashValue)-\(source.exploreURL)-\(source.searchURL)" as NSString
+        if let hit = capabilityCache.object(forKey: key) {
+            return hit.value
+        }
         var result = BookSourceCapabilities()
         let exploreRule = source.ruleDictionary("ruleExplore")
         result.hasExplore = !source.exploreURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -185,7 +196,13 @@ enum BookSourceMaintenance {
         result.hasBookInfo = !source.ruleDictionary("ruleBookInfo").isEmpty
         result.hasToc = !(source.ruleDictionary("ruleToc")["chapterList"] ?? "").isEmpty
         result.hasContent = !(source.ruleDictionary("ruleContent")["content"] ?? "").isEmpty
+        capabilityCache.setObject(CapabilityBox(result), forKey: key)
         return result
+    }
+
+    private final class CapabilityBox {
+        let value: BookSourceCapabilities
+        init(_ value: BookSourceCapabilities) { self.value = value }
     }
 
     /// 是否具备参与多书源搜索的资格：已启用、文本类型、有搜索入口。
