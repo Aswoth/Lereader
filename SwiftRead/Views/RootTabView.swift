@@ -5,6 +5,8 @@ enum RootTab: String, CaseIterable, Identifiable {
     case discover
     case bookmarks
     case settings
+    /// 全局搜索：独立入口，追加在设置右侧。
+    case search
 
     var id: String { rawValue }
 
@@ -14,6 +16,7 @@ enum RootTab: String, CaseIterable, Identifiable {
         case .discover: return "发现"
         case .bookmarks: return "书签"
         case .settings: return "设置"
+        case .search: return "搜索"
         }
     }
 
@@ -23,14 +26,18 @@ enum RootTab: String, CaseIterable, Identifiable {
         case .discover: return "safari"
         case .bookmarks: return "bookmark"
         case .settings: return "gearshape"
+        case .search: return "magnifyingglass"
         }
     }
 }
 
-/// 应用根视图：底部统一三 Tab 导航。阅读器以全屏方式呈现，自动覆盖底部导航。
+/// 应用根视图：底部统一 Tab 导航。阅读器以全屏方式呈现，自动覆盖底部导航。
+///
+/// Tab 顺序：书架 / 发现 / 书签 / 设置 / 搜索。选中状态由 `TabRouter` 持有，
+/// 书源页才能在不破坏其他 Tab 导航栈的前提下跳到搜索页并带上书源上下文。
 struct RootTabView: View {
     @EnvironmentObject private var appSettings: AppSettings
-    @State private var selection: RootTab = .library
+    @StateObject private var router = TabRouter()
     @StateObject private var openCenter = ExternalOpenCenter.shared
     @StateObject private var sourceImporter = BookSourceImporter.shared
 
@@ -43,7 +50,7 @@ struct RootTabView: View {
     }
 
     var body: some View {
-        TabView(selection: $selection) {
+        TabView(selection: $router.selection) {
             LibraryView()
                 .tabItem { Label(RootTab.library.title, systemImage: RootTab.library.symbolName) }
                 .tag(RootTab.library)
@@ -59,8 +66,15 @@ struct RootTabView: View {
             SettingsView()
                 .tabItem { Label(RootTab.settings.title, systemImage: RootTab.settings.symbolName) }
                 .tag(RootTab.settings)
+
+            // 搜索页实例由 TabView 持有：切走再切回不会重建，关键词、范围、
+            // 结果和滚动位置都留在原处，也不会重复发起搜索。
+            GlobalSearchView()
+                .tabItem { Label(RootTab.search.title, systemImage: RootTab.search.symbolName) }
+                .tag(RootTab.search)
         }
         .environmentObject(openCenter)
+        .environmentObject(router)
         .tint(Color(hex: appSettings.appAccentHex))
         .preferredColorScheme(preferredScheme)
         // 系统「打开方式」/ 分享到本 App：先切回书架，再交给书架页统一的导入服务。
@@ -78,7 +92,7 @@ struct RootTabView: View {
         }
         // 冷启动时系统可能在视图出现前就投递了 URL，这里兜底触发一次。
         .task {
-            if !openCenter.pending.isEmpty { selection = .library }
+            if !openCenter.pending.isEmpty { router.selection = .library }
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "debugCompatReport") {
                 await BookSourceDiagnostics.shared.run(sources: BookSourceStore.shared.sources)
@@ -97,7 +111,7 @@ struct RootTabView: View {
                 Task { await sourceImporter.importFromFile(url: url) }
             } else {
                 openCenter.enqueue(url)
-                selection = .library
+                router.selection = .library
             }
             return
         }

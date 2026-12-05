@@ -88,4 +88,12 @@ extension Color {
                                       blue: b1 + (b2 - b1) * t,
                                       alpha: a1 + (a2 - a1) * t))
     }
+
+    /// 深色底上使用的主题色：主题色本身偏暗时向白色提亮，保证文字可读。
+    /// 浅色模式下原样返回，不改变现有观感。
+    func legibleOnDark(_ isDark: Bool) -> Color {
+        guard isDark else { return self }
+        let luminance = UIColor(self).relativeLuminance
+        return luminance < 0.35 ? blended(with: .white, ratio: 0.45) : self
+    }
 }

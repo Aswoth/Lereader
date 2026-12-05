@@ -221,49 +221,8 @@ struct MultiSourceSearchView: View {
         Button {
             open(hit)
         } label: {
-            HStack(alignment: .top, spacing: 11) {
-                RemoteCoverView(urlString: hit.book.coverURL, compact: true,
-                                sourceID: hit.sourceID,
-                                referer: hit.book.bookURL.isEmpty ? hit.sourceURL : hit.book.bookURL)
-                    .frame(width: 56, height: 80)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(hit.book.name)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Text(hit.book.displayAuthor)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Text(hit.sourceName)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(accent)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(accent.opacity(0.10), in: Capsule())
-                        if !hit.book.kind.isEmpty {
-                            Text(hit.book.kind)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    if !hit.book.intro.isEmpty {
-                        Text(hit.book.intro)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .contentShape(Rectangle())
-            .padding(.vertical, 3)
+            // 与全局搜索共用同一行组件：来源标记、最新章节、封面加载行为完全一致。
+            SearchResultRow(hit: hit, accent: accent, showsIntro: true)
         }
         .buttonStyle(.plain)
     }
@@ -332,10 +291,4 @@ struct MultiSourceSearchView: View {
         guard let source = vm.source(for: hit) else { return }
         detail = SearchDetailTarget(book: hit.book, source: source)
     }
-}
-
-private struct SearchDetailTarget: Identifiable {
-    let id = UUID()
-    let book: RemoteBook
-    let source: BookSource
 }

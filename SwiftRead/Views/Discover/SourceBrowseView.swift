@@ -10,12 +10,13 @@ struct SourceBrowseView: View {
 
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var appSettings: AppSettings
+    /// 从这里进入搜索时切到全局搜索 Tab，并把当前书源作为搜索范围带过去。
+    @EnvironmentObject private var router: TabRouter
     @StateObject private var store = BookSourceStore.shared
     @StateObject private var vm: SourceBrowseViewModel
 
     @AppStorage("discover.layout") private var storedLayout: String = "grid"
     @State private var detailBook: RemoteBook?
-    @State private var showLockedSearch = false
     @State private var showDisabledAlert = false
 
     private var accent: Color { Color(hex: appSettings.appAccentHex) }
@@ -58,7 +59,8 @@ struct SourceBrowseView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    showLockedSearch = true
+                    // 进入全局搜索，并默认只搜当前书源（用户可在搜索页改成全部书源）。
+                    router.openSearch(scopedTo: source)
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 15, weight: .semibold))
@@ -84,10 +86,6 @@ struct SourceBrowseView: View {
         }
         .sheet(item: $detailBook) { book in
             RemoteBookDetailView(book: book, source: source)
-                .environmentObject(appSettings)
-        }
-        .sheet(isPresented: $showLockedSearch) {
-            MultiSourceSearchView(lockedSource: source)
                 .environmentObject(appSettings)
         }
         .tint(accent)
