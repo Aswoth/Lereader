@@ -30,7 +30,7 @@ struct FontManagementView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("还没有导入字体")
                             .font(.system(size: 14, weight: .medium))
-                        Text("支持 TTF、OTF、TTC、OTC 文件，导入后可在阅读设置中选择。")
+                        Text("支持 TTF、OTF、TTC、OTC 文件。")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
@@ -43,7 +43,7 @@ struct FontManagementView: View {
             } header: {
                 Text("已导入字体")
             } footer: {
-                Text("按字族归并显示，并列出字体文件里真实存在的字重。单字面字体的加粗由系统合成，不是独立字重文件。左滑删除字族，删除正在使用的字体会自动恢复系统字体。")
+                Text("删除正在使用的字体会自动恢复系统字体。")
             }
 
             Section {
@@ -53,7 +53,7 @@ struct FontManagementView: View {
             } header: {
                 Text("系统预设字体")
             } footer: {
-                Text("预设字体是否可用取决于系统；缺失时会自动回退到系统字体。")
+                Text("预设字体缺失时自动回退系统字体。")
             }
         }
         .listStyle(.insetGrouped)

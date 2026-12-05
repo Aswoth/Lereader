@@ -48,7 +48,7 @@ struct BookSourceDetailView: View {
                 } header: {
                     Text("规则概览")
                 } footer: {
-                    Text("这里只读取书源 JSON 的配置，不做网络检测。规则「已配置」不等于站点可用，实际可用性请在兼容性检测里验证。")
+                    Text("规则「已配置」不代表站点可用，实际可用性请在兼容性检测中验证。")
                         .font(.system(size: 11))
                 }
 

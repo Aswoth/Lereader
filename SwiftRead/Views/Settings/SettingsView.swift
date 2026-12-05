@@ -25,7 +25,7 @@ struct SettingsView: View {
                                  title: "书源管理",
                                  subtitle: sourceStore.enabledCount > 0
                                     ? "已启用 \(sourceStore.enabledCount) 个书源"
-                                    : "导入阅读 3.0 书源，开启发现页")
+                                    : "未导入书源")
                     }
                 }
 
@@ -34,8 +34,7 @@ struct SettingsView: View {
                         AppearanceSettingsView()
                     } label: {
                         entryRow(icon: "circle.lefthalf.filled",
-                                 title: "外观",
-                                 subtitle: "主题色与白天 / 深色外观")
+                                 title: "外观")
                     }
 
                     Button {
@@ -43,7 +42,6 @@ struct SettingsView: View {
                     } label: {
                         entryRow(icon: "textformat",
                                  title: "阅读设置",
-                                 subtitle: "排版、主题、翻页、页眉页脚与交互",
                                  showsChevron: true)
                     }
                     .buttonStyle(.plain)
@@ -52,8 +50,7 @@ struct SettingsView: View {
                         DirectoryRulesView()
                     } label: {
                         entryRow(icon: "list.bullet.indent",
-                                 title: "目录规则",
-                                 subtitle: "TXT / EPUB 章节识别与目录修正")
+                                 title: "目录规则")
                     }
 
                     NavigationLink {
@@ -61,23 +58,21 @@ struct SettingsView: View {
                     } label: {
                         entryRow(icon: "wand.and.stars",
                                  title: "替换净化",
-                                 subtitle: rules.isEmpty ? "正文文本替换与正则规则" : "\(rules.count) 条规则 · 文本替换与正则")
+                                 subtitle: rules.isEmpty ? nil : "\(rules.count) 条规则")
                     }
 
                     NavigationLink {
                         FontManagementView()
                     } label: {
                         entryRow(icon: "character.cursor.ibeam",
-                                 title: "字体管理",
-                                 subtitle: "导入、预览与删除本地字体")
+                                 title: "字体管理")
                     }
 
                     NavigationLink {
                         CacheManagementView()
                     } label: {
                         entryRow(icon: "internaldrive",
-                                 title: "缓存管理",
-                                 subtitle: "查看占用并安全清理缓存")
+                                 title: "缓存管理")
                     }
                 }
 
@@ -86,8 +81,7 @@ struct SettingsView: View {
                         showAbout = true
                     } label: {
                         entryRow(icon: "info.circle",
-                                 title: "关于 闲阅",
-                                 subtitle: "版本、作者与开源仓库")
+                                 title: "关于 闲阅")
                     }
                     .buttonStyle(.plain)
                 }
@@ -112,9 +106,10 @@ struct SettingsView: View {
     }
 
     /// 图标底色统一使用 App 主题色，外观中改主题色后整页同步变化。
+    /// 副标题仅用于动态状态（如已启用数量），不放功能介绍。
     private func entryRow(icon: String,
                           title: String,
-                          subtitle: String,
+                          subtitle: String? = nil,
                           showsChevron: Bool = false) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
@@ -127,10 +122,12 @@ struct SettingsView: View {
                 Text(title)
                     .font(.system(size: 16))
                     .foregroundStyle(.primary)
-                Text(subtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 6)

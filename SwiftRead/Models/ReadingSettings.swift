@@ -70,16 +70,6 @@ enum PageTransitionType: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var subtitle: String {
-        switch self {
-        case .curl: return "纸张翻动，带立体阴影"
-        case .slide: return "页面平移切换"
-        case .cover: return "新页面覆盖旧页面"
-        case .fade: return "柔和淡入淡出"
-        case .none: return "即时切换，最省电"
-        }
-    }
-
     var symbolName: String {
         switch self {
         case .curl: return "book.pages"

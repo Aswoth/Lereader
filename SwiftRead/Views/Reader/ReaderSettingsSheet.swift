@@ -254,7 +254,6 @@ struct ReaderSettingsSheet: View {
                           valueText: { String(format: "%.1f 字", $0) })
 
                 toggleRow(title: "两端对齐",
-                          subtitle: "正文两端对齐并启用中文标点避头尾；标题与图片不受影响",
                           isOn: liveToggleBinding(\.justifyEnabled))
 
                 if !vm.settings.justifyEnabled {
@@ -309,7 +308,7 @@ struct ReaderSettingsSheet: View {
                           valueText: { "\(Int($0)) pt" })
                 sliderRow(title: "最大宽度", value: liveBinding(\.maxContentWidth), range: 320...900,
                           valueText: { "\(Int($0)) pt" })
-                Text("页边距只影响正文区域，页眉与页脚位置保持不变。")
+                Text("页边距只影响正文区域，页眉页脚位置不变。")
                     .font(.system(size: 11))
                     .foregroundStyle(vm.theme.secondaryColor)
 
@@ -464,14 +463,12 @@ struct ReaderSettingsSheet: View {
 
             section("夜间与外观") {
                 toggleRow(title: "跟随系统深色模式",
-                          subtitle: "系统切换深色时自动使用夜间主题",
                           isOn: Binding(get: { vm.settings.followsSystemAppearance },
                                         set: { value in
                                             vm.applySettings { $0.followsSystemAppearance = value }
                                             appSettings.followSystemAppearance = value
                                         }))
                 toggleRow(title: "定时切换夜间主题",
-                          subtitle: "在设定时间段内自动使用夜间主题",
                           isOn: Binding(get: { appSettings.nightScheduleEnabled },
                                         set: { value in
                                             appSettings.nightScheduleEnabled = value
@@ -501,7 +498,6 @@ struct ReaderSettingsSheet: View {
                     .labelsHidden()
                 }
                 toggleRow(title: "深色主题降低亮度",
-                          subtitle: "进入深色主题时自动调低屏幕亮度",
                           isOn: Binding(get: { appSettings.dimBrightnessInDarkTheme },
                                         set: { appSettings.dimBrightnessInDarkTheme = $0 }))
             }
@@ -587,11 +583,6 @@ struct ReaderSettingsSheet: View {
                 }
                 .opacity(vm.settings.readingMode == .scroll ? 0.4 : 1)
                 .disabled(vm.settings.readingMode == .scroll)
-                if vm.settings.readingMode == .scroll {
-                    Text("滚动模式下不启用翻页动画")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
             }
         }
     }
@@ -610,10 +601,6 @@ struct ReaderSettingsSheet: View {
                     Text(type.title)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.primary)
-                    Text(type.subtitle)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
                 }
                 Spacer(minLength: 0)
             }
@@ -648,9 +635,6 @@ struct ReaderSettingsSheet: View {
                           value: chapterTitleBinding(\.numberNameSpacing),
                           range: 0...40,
                           valueText: { "\(Int($0)) pt" })
-                Text("「标题上边距」控制标题与上方内容的距离：EPUB 有章节 Logo 时参照 Logo 下边缘，TXT 或没有 Logo 的章节参照正文区域顶部。三项间距互相独立，只作用于每章开头的标题。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(vm.theme.secondaryColor)
             }
 
             section("标题字体") {
@@ -932,7 +916,6 @@ struct ReaderSettingsSheet: View {
                 .buttonStyle(.plain)
             }
 
-            Text("页眉页脚独立于正文区域，调整正文边距不会移动它们；修改字号或分隔线会重新计算分页。")
                 .font(.system(size: 11))
                 .foregroundStyle(vm.theme.secondaryColor)
         }
@@ -1014,12 +997,10 @@ struct ReaderSettingsSheet: View {
         VStack(alignment: .leading, spacing: 22) {
             section("文本选择") {
                 toggleRow(title: "长按选择文本",
-                          subtitle: "关闭后正文不可选中，也不显示选择菜单",
                           isOn: liveToggleBinding(\.textSelectionEnabled))
                 toggleRow(title: "查词典",
-                          subtitle: "在系统选择菜单中提供「查词典」入口",
                           isOn: liveToggleBinding(\.dictionaryEnabled))
-                Text("复制、分享、高亮、笔记使用系统原生选择菜单；翻译由系统选择菜单按 iOS 版本提供，未接入自定义翻译服务。")
+                Text("翻译由系统选择菜单提供，未接入自定义翻译服务。")
                     .font(.system(size: 11))
                     .foregroundStyle(vm.theme.secondaryColor)
             }
@@ -1028,9 +1009,9 @@ struct ReaderSettingsSheet: View {
                 toggleRow(title: "单手模式",
                           subtitle: "左右点击都翻到下一页，中间点击显隐菜单",
                           isOn: liveToggleBinding(\.oneHandMode))
-                toggleRow(title: "自动隐藏工具栏", subtitle: "显示 5 秒后自动收起", isOn: liveToggleBinding(\.autoHideToolbar))
+                toggleRow(title: "自动隐藏工具栏", isOn: liveToggleBinding(\.autoHideToolbar))
                 toggleRow(title: "阅读时屏幕常亮", isOn: liveToggleBinding(\.keepScreenAwake))
-                toggleRow(title: "自动调节亮度", subtitle: "深色主题下自动降低屏幕亮度", isOn: liveToggleBinding(\.brightnessFollowTheme))
+                toggleRow(title: "自动调节亮度", isOn: liveToggleBinding(\.brightnessFollowTheme))
             }
 
             section("还原") {
@@ -1057,7 +1038,7 @@ struct ReaderSettingsSheet: View {
                 }
                 .buttonStyle(.plain)
 
-                Text("恢复字号、行距、字距、段距、边距、两端对齐、章节标题、页眉页脚与交互设置；主题、翻页方式与阅读模式保持不变。")
+                Text("恢复排版与交互设置；主题、翻页方式与阅读模式不变。")
                     .font(.system(size: 11))
                     .foregroundStyle(vm.theme.secondaryColor)
             }
@@ -1331,12 +1312,6 @@ struct CustomThemeEditor: View {
                 }
 
                 Spacer(minLength: 0)
-
-                if editing != nil, !isDirty {
-                    Text("修改名称、颜色或背景图后即可保存")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
 
                 Button(action: save) {
                     Text(editing == nil ? "保存并使用" : "保存修改")

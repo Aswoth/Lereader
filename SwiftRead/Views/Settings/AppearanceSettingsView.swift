@@ -46,10 +46,6 @@ struct AppearanceSettingsView: View {
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             } header: {
                 Text("外观模式")
-            } footer: {
-                Text(appSettings.appAppearanceMode == .system
-                     ? "当前跟随系统外观，系统切换深色时 App 自动切换。"
-                     : "点击上方卡片可在白天与深色外观之间切换。")
             }
 
             Section {
@@ -61,8 +57,6 @@ struct AppearanceSettingsView: View {
                 .padding(.vertical, 6)
             } header: {
                 Text("主题色")
-            } footer: {
-                Text("主题色用于 Tab 栏、按钮与设置页强调色。")
             }
 
             Section {
@@ -71,8 +65,6 @@ struct AppearanceSettingsView: View {
                 Toggle("隐藏「搜索」", isOn: $appSettings.hideSearchTab)
             } header: {
                 Text("底部菜单栏")
-            } footer: {
-                Text("开启后对应按钮从底部菜单栏隐藏，默认全部显示。书架与设置固定显示，可随时回到这里重新打开。")
             }
         }
         .listStyle(.insetGrouped)

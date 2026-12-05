@@ -256,7 +256,7 @@ struct MultiSourceSearchView: View {
             } header: {
                 Text("失败的书源")
             } footer: {
-                Text("单个书源失败不影响其他书源；失败原因按网络、站点、规则分开记录，不会当作「没有搜索结果」。")
+                Text("单个书源失败不影响其他书源。")
                     .font(.system(size: 10.5))
             }
         }

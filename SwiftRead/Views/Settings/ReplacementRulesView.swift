@@ -56,7 +56,7 @@ struct ReplacementRulesView: View {
                         .onMove(perform: move)
                         .onDelete(perform: delete)
                     } footer: {
-                        Text("执行顺序：全局规则在前，当前书籍规则在后；同一作用域内按此列表顺序依次执行。点击编辑，左滑删除，编辑模式下拖动排序。")
+                        Text("全局规则先于当前书籍规则执行，同级按列表顺序依次执行。")
                     }
                 }
                 .listStyle(.insetGrouped)

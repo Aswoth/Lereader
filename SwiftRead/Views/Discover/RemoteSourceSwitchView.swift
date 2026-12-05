@@ -183,7 +183,7 @@ struct RemoteSourceSwitchView: View {
                             .foregroundStyle(.secondary)
                     }
                 } footer: {
-                    Text("只列出已启用、有搜索规则、且与当前来源不同的书源。换源只改变来源绑定，书架里不会多出一本书。")
+                    Text("只列出已启用、有搜索规则、且与当前来源不同的书源。")
                         .font(.system(size: 11))
                 }
             }
@@ -257,7 +257,7 @@ struct RemoteSourceSwitchView: View {
             } header: {
                 Text("在「\(vm.selectedSource?.name ?? "")」中搜索")
             } footer: {
-                Text("默认使用原书名搜索。换源不会自动认定同名书是同一本，需要你确认候选结果。")
+                Text("换源不会自动认定同名书是同一本，请确认候选结果。")
                     .font(.system(size: 11))
             }
 
@@ -545,9 +545,6 @@ struct RemoteSourceSwitchView: View {
 
                     Button("完成") { dismiss() }
                         .frame(maxWidth: .infinity)
-                } footer: {
-                    Text("书架里仍是同一本书，阅读设置、封面与加入时间都没有变化。")
-                        .font(.system(size: 11))
                 }
             }
         }

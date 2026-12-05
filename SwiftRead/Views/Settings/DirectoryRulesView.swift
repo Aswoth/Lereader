@@ -25,7 +25,7 @@ struct DirectoryRulesView: View {
                     }
                 }
             } footer: {
-                Text("章节识别规则按顺序匹配 TXT 行首；标题修正规则会清理 EPUB / TXT 目录标题中的异常内容。所有规则只影响显示与目录解析，不修改书籍原始文件。")
+                Text("规则只影响显示与目录解析，不会修改书籍原始文件。")
             }
         }
         .listStyle(.insetGrouped)

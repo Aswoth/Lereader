@@ -50,7 +50,7 @@ struct SearchScopePickerView: View {
                 Section {
                     allSourcesRow
                 } footer: {
-                    Text("全部书源只包含已启用、且配置了搜索规则的书源；停用与已删除的书源不会参与搜索。")
+                    Text("只包含已启用且配置了搜索规则的书源。")
                         .font(.system(size: 11))
                 }
 

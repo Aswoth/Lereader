@@ -71,8 +71,6 @@ struct BookSourceManagementView: View {
         if isSelectionMode, diagnostics.isRunning {
             Section {
                 detectProgressCell
-            } footer: {
-                Text("批量检测只针对选中的书源，遵循应用内并发与超时设置；单条失败不影响其他书源。")
             }
         }
 
@@ -382,7 +380,7 @@ struct BookSourceManagementView: View {
                 } header: {
                     Text("书源地址")
                 } footer: {
-                    Text("单条书源与合集都填同一个入口；也支持 yuedu://booksource/importonline?src=… 形式的一键导入链接。")
+                    Text("支持单条书源、书源合集与 yuedu:// 一键导入链接。")
                 }
             }
             .navigationTitle("网络导入")
@@ -744,7 +742,7 @@ struct BookSourceBatchDetectSheet: View {
                     Label("查看详细报告", systemImage: "doc.text.magnifyingglass")
                 }
             } footer: {
-                Text("详细报告逐项展示分类、列表、搜索、详情、目录、正文的检测结果与耗时。检测失败不会自动禁用或删除书源。")
+                Text("检测失败不会自动禁用或删除书源。")
             }
         }
         .listStyle(.insetGrouped)
@@ -792,7 +790,7 @@ struct BookSourceEditView: View {
                         .keyboardType(.URL)
                 }
                 Section {
-                    Text("只允许修改名称、分组与地址；规则本身来自原始 JSON，不在这里编辑，避免破坏阅读 3.0 字段。")
+                    Text("规则来自原始 JSON，这里只可修改名称、分组与地址。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                     Text("修改地址时会同步更新书架里来自该书源的书籍，阅读进度不变。")

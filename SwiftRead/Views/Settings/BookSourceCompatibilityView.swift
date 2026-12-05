@@ -16,7 +16,7 @@ struct BookSourceCompatibilityView: View {
             Section {
                 summaryCell
             } footer: {
-                Text("检测会对每条书源真实请求：分类页 → 书籍列表 → 封面 → 搜索 → 详情 → 目录 → 正文。单步超时 12 秒，失败原因逐项记录。")
+                Text("检测会对每条书源发起真实网络请求，单步超时 12 秒。")
             }
 
             if diagnostics.reports.isEmpty {
