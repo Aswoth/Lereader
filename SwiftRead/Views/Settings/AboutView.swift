@@ -12,7 +12,7 @@ struct AboutView: View {
     /// 由 xcodeproj 与 GitHub Actions 的 tag 共同维护，不在代码里写死。
     private var versionText: String {
         let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "1.0.1"
+        let short = info?["CFBundleShortVersionString"] as? String ?? "1.0.2"
         let build = info?["CFBundleVersion"] as? String ?? "1"
         return "版本 \(short)（Build \(build)）"
     }
@@ -20,6 +20,7 @@ struct AboutView: View {
     private let authorName = "desire668"
     private let authorLink = "https://github.com/desire668"
     private let repoLink = "https://github.com/desire668/Lereader"
+    private let telegramLink = "https://t.me/+l0EpSTC-cEdhNjk9"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,6 +92,11 @@ struct AboutView: View {
                     title: "GitHub 仓库",
                     value: "github.com/desire668/Lereader",
                     url: repoLink)
+            Divider().padding(.leading, 52)
+            linkRow(icon: "paperplane.fill",
+                    title: "Telegram",
+                    value: "加入交流群",
+                    url: telegramLink)
         }
         .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))

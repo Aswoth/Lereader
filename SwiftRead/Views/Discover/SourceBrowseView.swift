@@ -18,6 +18,7 @@ struct SourceBrowseView: View {
     @AppStorage("discover.layout") private var storedLayout: String = "grid"
     @State private var detailBook: RemoteBook?
     @State private var showDisabledAlert = false
+    @State private var showCategoryPicker = false
 
     private var accent: Color { Color(hex: appSettings.appAccentHex) }
     private var isGrid: Bool { storedLayout == "grid" }
@@ -34,16 +35,25 @@ struct SourceBrowseView: View {
             if vm.isUnavailable {
                 unavailableState
             } else {
-                VStack(spacing: 0) {
-                    categoryBar
-                    Divider().opacity(0.4)
-                    bookArea
-                }
+                bookArea
             }
         }
         .navigationTitle(source.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showCategoryPicker = true
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .disabled(vm.categories.isEmpty)
+                .accessibilityLabel("选择分类")
+                .accessibilityValue(vm.selectedCategory?.name ?? "")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.22)) {
@@ -88,68 +98,63 @@ struct SourceBrowseView: View {
             RemoteBookDetailView(book: book, source: source)
                 .environmentObject(appSettings)
         }
+        .sheet(isPresented: $showCategoryPicker) {
+            categoryPickerSheet
+        }
         .tint(accent)
     }
 
     // MARK: - 分类
 
-    private var categoryBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                if vm.categoriesLoading {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text("正在读取分类…")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                } else if vm.categories.isEmpty {
-                    HStack(spacing: 8) {
-                        Text("该书源没有可用分类")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                        if vm.categoriesFailed {
-                            Button("重试") {
-                                Task { await vm.start() }
-                            }
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(accent)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                } else {
-                    ForEach(vm.categories) { category in
-                        let selected = vm.selectedCategory?.name == category.name
-                        Button {
-                            Task { await vm.select(category) }
-                        } label: {
-                            Text(category.name)
-                                .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? Color.white : Color.primary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 6)
-                                .background(selected ? accent : Color.primary.opacity(0.06), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+    /// 分类选择面板：右上角按钮弹出，支持搜索，分类多也能快速定位。
+    private var categoryPickerSheet: some View {
+        SourceCategoryPickerSheet(categories: vm.categories,
+                                  selectedName: vm.selectedCategory?.name,
+                                  accent: accent) { category in
+            Task { await vm.select(category) }
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .presentationDetents([.medium, .large])
     }
 
     // MARK: - 书籍
 
     @ViewBuilder
     private var bookArea: some View {
-        if vm.isLoading && vm.books.isEmpty {
+        if vm.categoriesLoading && vm.books.isEmpty {
+            VStack(spacing: 12) {
+                ProgressView().tint(accent)
+                Text("正在读取分类…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if vm.categories.isEmpty {
+            if vm.categoriesFailed {
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(.orange)
+                    Text("分类加载失败")
+                        .font(.system(size: 15, weight: .medium))
+                    Button("重试") {
+                        Task { await vm.start() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(accent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(.secondary)
+                    Text("该书源没有可用分类")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else if vm.isLoading && vm.books.isEmpty {
             VStack(spacing: 12) {
                 ProgressView().tint(accent)
                 Text("正在加载书籍…")
@@ -307,5 +312,98 @@ struct SourceBrowseView: View {
                 .foregroundStyle(accent)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// 单个书源的分类选择面板。
+///
+/// 列表展示全部分类（分组标题不响应点击），当前选中项打勾；
+/// 分类较多时顶部出现搜索框，按名称即时过滤。
+private struct SourceCategoryPickerSheet: View {
+    let categories: [BookSourceCategory]
+    let selectedName: String?
+    let accent: Color
+    let onSelect: (BookSourceCategory) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    /// 分类足够多才显示搜索框，少量分类不值得多一层。
+    private var showsSearch: Bool { categories.count > 12 }
+
+    private var filtered: [BookSourceCategory] {
+        guard !query.isEmpty else { return categories }
+        return categories.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if showsSearch {
+                    filteredList
+                        .searchable(text: $query, prompt: "搜索分类")
+                } else {
+                    filteredList
+                }
+            }
+            .navigationTitle("选择分类")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
+        }
+        .tint(accent)
+    }
+
+    private var filteredList: some View {
+        List {
+            ForEach(filtered) { category in
+                if category.url.isEmpty {
+                    // 分组标题（url 为空）：只作分隔展示，不可选。
+                    Text(category.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
+                } else {
+                    Button {
+                        onSelect(category)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(category.name)
+                                .font(.system(size: 15))
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(2)
+                            Spacer(minLength: 8)
+                            if selectedName == category.name {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(accent)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selectedName == category.name ? .isSelected : [])
+                }
+            }
+        }
+        .listStyle(.plain)
+        .overlay {
+            if filtered.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 30, weight: .light))
+                        .foregroundStyle(.secondary)
+                    Text("没有匹配的分类")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
     }
 }

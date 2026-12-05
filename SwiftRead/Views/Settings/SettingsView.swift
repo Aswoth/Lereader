@@ -81,7 +81,7 @@ struct SettingsView: View {
                         showAbout = true
                     } label: {
                         entryRow(icon: "info.circle",
-                                 title: "关于 闲阅")
+                                 title: "关于闲阅")
                     }
                     .buttonStyle(.plain)
                 }

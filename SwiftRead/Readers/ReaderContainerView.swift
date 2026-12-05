@@ -444,7 +444,6 @@ struct ReaderContainerView: View {
                     .lineLimit(1)
             }
             Spacer()
-            barButton(systemName: "list.bullet") { showTOC = true }
             barButton(systemName: vm.bookmarks.contains(where: { $0.chapterIndex == vm.currentChapter }) ? "bookmark.fill" : "bookmark") {
                 vm.addBookmark()
             }
