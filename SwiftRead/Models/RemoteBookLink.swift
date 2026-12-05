@@ -132,6 +132,63 @@ enum RemoteChapterMapper {
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
     }
+
+    // MARK: - 章节标题去重
+
+    /// 书源正文常自带章节标题行（有的站点还把序号与章名拆成两行）。
+    /// 阅读器插入自己的标题段落后，若不清理正文开头的一致标题行，
+    /// 「第一章 陨落的天才」就会连显两次。
+    ///
+    /// 只处理正文开头区域（最多两轮、每轮最多 3 行拼接比对）：
+    /// 标准化后完全一致才删，部分相似一律保留；正文中段的同名内容不受影响。
+    /// 空行与全角空格已由 normalize 清洗，这里按行扫描即可。
+    static func strippingDuplicateTitle(from text: String, title: String) -> String {
+        let key = titleKey(title)
+        guard !key.isEmpty else { return text }
+        var lines = text.components(separatedBy: "\n")
+        var cursor = 0
+        var removed = false
+        var rounds = 0
+        while rounds < 2 {
+            while cursor < lines.count,
+                  lines[cursor].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                cursor += 1
+            }
+            guard cursor < lines.count else { break }
+            // 优先尝试多行拼接（序号与章名拆行的情况），再退回单行。
+            var matched = 0
+            let maxSpan = min(3, lines.count - cursor)
+            for span in stride(from: maxSpan, through: 1, by: -1) {
+                let joined = (0..<span).map { lines[cursor + $0] }.joined()
+                if titleKey(joined) == key {
+                    matched = span
+                    break
+                }
+            }
+            guard matched > 0 else { break }
+            cursor += matched
+            removed = true
+            rounds += 1
+        }
+        guard removed else { return text }
+        return lines[cursor...].joined(separator: "\n")
+    }
+
+    /// 标题比对键：剥残留标签、解常见空白实体、全角转半角、去全部空白、忽略大小写。
+    /// 只用于相等性判断，不影响用户实际看到的标题文本。
+    static func titleKey(_ raw: String) -> String {
+        var s = raw
+        if s.contains("<") {
+            s = s.replacingOccurrences(of: "<[^>]*>", with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        for entity in ["&emsp;", "&ensp;", "&nbsp;", "&#12288;", "&#x3000;", "&#8194;", "&#8195;", "&#160;", "&#xa0;"] {
+            s = s.replacingOccurrences(of: entity, with: " ", options: [.caseInsensitive])
+        }
+        s = s.replacingOccurrences(of: "&amp;", with: "&", options: .caseInsensitive)
+        s = s.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? s
+        let scalars = s.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }
+        return String(String.UnicodeScalarView(scalars)).lowercased()
+    }
 }
 
 /// 远程阅读的可区分错误：正文为空、正文质量不合格、书源缺失。

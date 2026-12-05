@@ -3131,6 +3131,32 @@ struct UnitTests {
         checkContains("超长文本正则跳过并保留原文", overLimit.errorMessage ?? "", "文本过长")
         check("超长文本未净化但保留", "\(overLimit.text.contains("萧炎"))", "true")
 
+        // ===== 章节标题去重（RemoteChapterMapper，斗破苍穹场景）=====
+        let dedupTitle = "第一章 陨落的天才"
+        func dedup(_ body: String, title: String = dedupTitle) -> String {
+            RemoteChapterMapper.strippingDuplicateTitle(from: body, title: title)
+        }
+        // 正文开头相同标题 → 删除（阅读器自己会插入标题）
+        check("去重：开头相同标题", dedup("第一章 陨落的天才\n萧炎望着天空。"), "萧炎望着天空。")
+        // 开头两次相同标题 → 全删
+        check("去重：两次相同标题", dedup("第一章 陨落的天才\n第一章 陨落的天才\n萧炎望着天空。"), "萧炎望着天空。")
+        // 序号与章名拆两行 → 拼接匹配删除
+        check("去重：标题拆两行", dedup("第一章\n陨落的天才\n萧炎望着天空。"), "萧炎望着天空。")
+        // 全角空格 / 不同空格 / HTML 实体 / 标签
+        check("去重：全角空格", dedup("第一章　陨落的天才\n萧炎望着天空。"), "萧炎望着天空。")
+        check("去重：HTML实体", dedup("&emsp;第一章&nbsp;陨落的天才\n萧炎望着天空。"), "萧炎望着天空。")
+        check("去重：标题含标签", dedup("<h1>第一章 陨落的天才</h1>\n萧炎望着天空。"), "萧炎望着天空。")
+        check("去重：全角数字", dedup("第１章　陨落的天才\n萧炎望着天空。", title: "第1章 陨落的天才"), "萧炎望着天空。")
+        check("去重：半角冒号", dedup("第一章:陨落的天才\n萧炎望着天空。", title: "第一章：陨落的天才"), "萧炎望着天空。")
+        // 标题前空白行 → 跳过空白正确识别
+        check("去重：标题前空白行", dedup("\n\n  \n第一章 陨落的天才\n萧炎望着天空。"), "萧炎望着天空。")
+        // 防误删：部分相似 / 仅章节号相同 / 中段同名 / 无标题
+        check("保留：部分相似", dedup("第一章 陨落的天才萧炎\n萧炎望着天空。"), "第一章 陨落的天才萧炎\n萧炎望着天空。")
+        check("保留：仅章节号相同", dedup("第一章 萧炎出世\n萧炎望着天空。"), "第一章 萧炎出世\n萧炎望着天空。")
+        check("保留：中段标题", dedup("萧炎望着天空。\n第一章 陨落的天才\n继续。"), "萧炎望着天空。\n第一章 陨落的天才\n继续。")
+        check("保留：无标题正文", dedup("萧炎望着天空。\n继续。"), "萧炎望着天空。\n继续。")
+        check("保留：空标题", dedup("第一章 陨落的天才\n正文", title: "  "), "第一章 陨落的天才\n正文")
+
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)
     }

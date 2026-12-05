@@ -352,7 +352,10 @@ final class ReaderViewModel: ObservableObject {
             "\(Int(pageSize.width))x\(Int(pageSize.height))",
             purificationVersion,
             settings.showChapterTitle ? "t1" : "t0",
-            "idx\(TXTIndexer.indexVersion)"
+            "idx\(TXTIndexer.indexVersion)",
+            // 正文构建修订：远程章节标题去重会缩短正文，落盘分页范围
+            // 只按长度校验、长度变短仍会通过，必须随内容规则整体失效。
+            "ct1"
         ].joined(separator: "|")
     }
 

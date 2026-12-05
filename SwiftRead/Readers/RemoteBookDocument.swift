@@ -157,12 +157,22 @@ extension RemoteChapterMapper {
                         includeChapterTitle: Bool) -> ChapterContent {
         let builder = SemanticTextBuilder()
         if includeChapterTitle {
+            // 阅读器要插入自己的标题段落：书源正文开头若已带同一标题行，
+            // 必须先清掉，否则「第一章 陨落的天才」会连显两次。
+            // 标题展示关闭时正文自带标题是唯一标题，不能删。
+            let body = RemoteChapterMapper.strippingDuplicateTitle(from: text, title: title)
             builder.addParagraph([SemanticRun(text: title)], role: .heading1, anchor: title)
-        }
-        for line in text.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            builder.addParagraph([SemanticRun(text: trimmed)], role: .body)
+            for line in body.components(separatedBy: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                builder.addParagraph([SemanticRun(text: trimmed)], role: .body)
+            }
+        } else {
+            for line in text.components(separatedBy: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                builder.addParagraph([SemanticRun(text: trimmed)], role: .body)
+            }
         }
         var result = builder.build()
         if includeChapterTitle, !result.attributed.string.trimmed.isEmpty {
