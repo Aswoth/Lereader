@@ -41,43 +41,45 @@ struct SourceBrowseView: View {
         .navigationTitle(source.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // 三个按钮合并进一个 ToolbarItem，用 HStack 精确控制间距，
+            // 避免系统默认的工具栏间距把中间的 inline 书源标题挤没。
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showCategoryPicker = true
-                } label: {
-                    Image(systemName: "line.3.horizontal.decrease")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .disabled(vm.categories.isEmpty)
-                .accessibilityLabel("选择分类")
-                .accessibilityValue(vm.selectedCategory?.name ?? "")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.22)) {
-                        storedLayout = isGrid ? "list" : "grid"
+                HStack(spacing: 4) {
+                    Button {
+                        showCategoryPicker = true
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
                     }
-                } label: {
-                    Image(systemName: isGrid ? "list.bullet" : "square.grid.2x2")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
+                    .disabled(vm.categories.isEmpty)
+                    .accessibilityLabel("选择分类")
+                    .accessibilityValue(vm.selectedCategory?.name ?? "")
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            storedLayout = isGrid ? "list" : "grid"
+                        }
+                    } label: {
+                        Image(systemName: isGrid ? "list.bullet" : "square.grid.2x2")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(isGrid ? "切换为列表视图" : "切换为网格视图")
+
+                    Button {
+                        // 进入全局搜索，并默认只搜当前书源（用户可在搜索页改成全部书源）。
+                        router.openSearch(scopedTo: source)
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("在《\(source.name)》中搜索")
                 }
-                .accessibilityLabel(isGrid ? "切换为列表视图" : "切换为网格视图")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    // 进入全局搜索，并默认只搜当前书源（用户可在搜索页改成全部书源）。
-                    router.openSearch(scopedTo: source)
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("在《\(source.name)》中搜索")
             }
         }
         .task { await vm.start() }
