@@ -15,7 +15,8 @@ struct RemoteShelfDetailView: View {
     @State private var info: BookDetailInfo?
     @State private var isLoadingCatalog = true
     @State private var summaryExpanded = false
-    @StateObject private var autoSwitch = AutoSourceSwitchViewModel()
+    /// 打开半屏换源 Sheet（与阅读器「更多 - 换源」同一个界面）。
+    @State private var showSourceSwitch = false
     /// 换源返回后自增，触发重新读取来源与目录。
     @State private var reloadToken = 0
 
@@ -58,6 +59,12 @@ struct RemoteShelfDetailView: View {
                 }
             }
             .task(id: reloadToken) { await load() }
+            .sheet(isPresented: $showSourceSwitch) {
+                RemoteBookSourceSearchSheet(book: book) {
+                    reloadToken += 1
+                }
+                .environmentObject(appSettings)
+            }
         }
         .tint(accent)
     }
@@ -273,10 +280,10 @@ struct RemoteShelfDetailView: View {
 
     private var sourceSection: some View {
         Button {
-            startAutoSwitch()
+            showSourceSwitch = true
         } label: {
             HStack(spacing: 12) {
-                sourceIcon
+                Image(systemName: "antenna.radiowaves.left.and.right")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(accent)
                     .frame(width: 22)
@@ -289,22 +296,18 @@ struct RemoteShelfDetailView: View {
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text(statusLine)
+                    Text(sourceIsMissing ? "书源已删除，点击更换来源" : "点击更换书源")
                         .font(.system(size: 11))
-                        .foregroundStyle(statusColor)
+                        .foregroundStyle(sourceIsMissing ? Color.orange : Color.secondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                 }
 
                 Spacer(minLength: 0)
 
-                if autoSwitch.isRunning {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -312,38 +315,6 @@ struct RemoteShelfDetailView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(autoSwitch.isRunning || sourceIsMissing)
-    }
-
-    @ViewBuilder
-    private var sourceIcon: some View {
-        switch autoSwitch.phase {
-        case .succeeded:
-            Image(systemName: "checkmark.circle.fill")
-        case .notFound, .failed:
-            Image(systemName: "exclamationmark.triangle.fill")
-        default:
-            Image(systemName: "antenna.radiowaves.left.and.right")
-        }
-    }
-
-    private var statusLine: String {
-        if let text = autoSwitch.statusText { return text }
-        return sourceIsMissing ? "书源已删除，可重新导入书源" : "点击自动更换书籍来源"
-    }
-
-    private var statusColor: Color {
-        if autoSwitch.isFailure { return .orange }
-        if case .succeeded = autoSwitch.phase { return accent }
-        return sourceIsMissing ? .orange : .secondary
-    }
-
-    private func startAutoSwitch() {
-        guard !autoSwitch.isRunning else { return }
-        Task {
-            await autoSwitch.run(book: book, context: context)
-            reloadToken += 1
-        }
     }
 
     // MARK: - 卡片

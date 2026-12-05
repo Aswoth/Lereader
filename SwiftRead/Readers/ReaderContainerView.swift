@@ -29,6 +29,10 @@ struct ReaderContainerView: View {
     @State private var originalBrightness: CGFloat?
     /// 正在全屏查看的插图；非 nil 时阅读器手势被全屏层完全接管。
     @State private var imagePreview: ReaderImagePreview?
+    /// 半屏换源 Sheet（与详情页共用同一个界面）。
+    @State private var showSourceSwitch = false
+    /// 换源成功后等 Sheet 收起再重开文档，避免在弹层动画期间重排。
+    @State private var pendingSourceReload = false
 
     init(book: Book, startChapter: Int? = nil, startOffset: Int? = nil) {
         self.book = book
@@ -165,6 +169,17 @@ struct ReaderContainerView: View {
             .presentationDetents([.medium, .large])
             .presentationBackground(vm.theme.background)
             .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showSourceSwitch, onDismiss: {
+            vm.showChrome = false
+            guard pendingSourceReload else { return }
+            pendingSourceReload = false
+            Task { await vm.reloadAfterSourceSwitch() }
+        }) {
+            RemoteBookSourceSearchSheet(book: book) {
+                pendingSourceReload = true
+            }
+            .environmentObject(appSettings)
         }
         .sheet(isPresented: $showStatistics) {
             ReadingStatisticsView(vm: vm)
@@ -436,6 +451,15 @@ struct ReaderContainerView: View {
                 Button { showSearch = true } label: { Label("全文搜索", systemImage: "magnifyingglass") }
                 Button { showAnnotations = true } label: { Label("书签与笔记", systemImage: "text.book.closed") }
                 Button { showStatistics = true } label: { Label("阅读统计", systemImage: "chart.bar") }
+                // 只有远程书籍有「来源」可换，本地 TXT / EPUB 不显示这一项。
+                if book.isRemote {
+                    Button {
+                        vm.prepareForSourceSwitch()
+                        showSourceSwitch = true
+                    } label: {
+                        Label("换源", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
                 Divider()
                 Toggle(isOn: Binding(get: { vm.purificationEnabled },
                                      set: { vm.setPurificationEnabled($0) })) {

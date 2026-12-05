@@ -119,6 +119,31 @@ struct UnitTests {
         }
     }
 
+    /// C3 测试用：构造一条远程搜索结果。
+    static func remoteBook(_ name: String, author: String, source: BookSource,
+                           chapter: String = "", suffix: String = "1") -> RemoteBook {
+        RemoteBook(sourceID: source.id, name: name, author: author, kind: "",
+                   intro: "", coverURL: "",
+                   bookURL: "https://switch.example/\(source.name)/\(suffix)",
+                   lastChapter: chapter)
+    }
+
+    /// C3 测试用：一套不联网的半屏换源 ViewModel。
+    @MainActor
+    static func makeSwitchVM(searcher: @escaping MultiSourceSearchEngine.Searcher,
+                             toc: @escaping RemoteBookSourceSearchViewModel.TocLoader = { _, _ in [] })
+    -> RemoteBookSourceSearchViewModel {
+        RemoteBookSourceSearchViewModel(
+            bookTitle: "斗破苍穹",
+            author: "天蚕土豆",
+            currentSourceURL: "https://switch-a.example",
+            currentSourceName: "书源甲",
+            currentLatestChapter: "第1655章 尾声",
+            searcher: searcher,
+            tocLoader: toc,
+            maxConcurrent: { 2 })
+    }
+
     static func main() async {
         let document = HTMLDocument.parse(html)
         let source = BookSource.placeholder
@@ -2092,59 +2117,165 @@ struct UnitTests {
             addedDate: added, lastReadDate: read, progress: 1.8, hasStarted: true), timeZone: beijing)
         check("进度上限截断", clamped.progressText, "100%")
 
-        // 14. 自动换源策略：候选筛选、同书判断、匹配质量、择优
+        // 14. 换源候选与同书判断（M18-C3）
         check("当前来源不能作为候选",
-              "\(AutoSourceSwitchPolicy.isSelectableSource(url: "https://a.com", currentURL: "https://a.com", enabled: true, searchable: true))", "false")
+              "\(RemoteSourceMatchPolicy.isSelectableSource(url: "https://a.com", currentURL: "https://a.com", enabled: true, searchable: true))", "false")
         check("禁用书源不能作为候选",
-              "\(AutoSourceSwitchPolicy.isSelectableSource(url: "https://b.com", currentURL: "https://a.com", enabled: false, searchable: true))", "false")
+              "\(RemoteSourceMatchPolicy.isSelectableSource(url: "https://b.com", currentURL: "https://a.com", enabled: false, searchable: true))", "false")
         check("不可搜索书源不能作为候选",
-              "\(AutoSourceSwitchPolicy.isSelectableSource(url: "https://b.com", currentURL: "https://a.com", enabled: true, searchable: false))", "false")
+              "\(RemoteSourceMatchPolicy.isSelectableSource(url: "https://b.com", currentURL: "https://a.com", enabled: true, searchable: false))", "false")
         check("其他可搜索书源可作为候选",
-              "\(AutoSourceSwitchPolicy.isSelectableSource(url: "https://b.com", currentURL: "https://a.com", enabled: true, searchable: true))", "true")
+              "\(RemoteSourceMatchPolicy.isSelectableSource(url: "https://b.com", currentURL: "https://a.com", enabled: true, searchable: true))", "true")
         check("大小写与空白不影响来源比对",
-              "\(AutoSourceSwitchPolicy.isSelectableSource(url: " https://A.com ", currentURL: "https://a.com", enabled: true, searchable: true))", "false")
+              "\(RemoteSourceMatchPolicy.isSelectableSource(url: " https://A.com ", currentURL: "https://a.com", enabled: true, searchable: true))", "false")
+        check("当前来源识别",
+              "\(RemoteSourceMatchPolicy.isCurrentSource(url: "https://A.com ", currentURL: "https://a.com"))", "true")
+        check("空当前来源不误判",
+              "\(RemoteSourceMatchPolicy.isCurrentSource(url: "https://a.com", currentURL: ""))", "false")
 
         check("同名同作者判为同一本书",
-              "\(AutoSourceSwitchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "斗破苍穹", otherAuthor: "天蚕土豆"))", "true")
+              "\(RemoteSourceMatchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "斗破苍穹", otherAuthor: "天蚕土豆"))", "true")
         check("书名带标点仍判为同一本",
-              "\(AutoSourceSwitchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "斗破苍穹（全本）", otherAuthor: "天蚕土豆"))", "true")
+              "\(RemoteSourceMatchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "斗破苍穹（全本）", otherAuthor: "天蚕土豆"))", "true")
         check("同名不同作者判为不同书",
-              "\(AutoSourceSwitchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "斗破苍穹", otherAuthor: "某同人作者"))", "false")
+              "\(RemoteSourceMatchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "斗破苍穹", otherAuthor: "某同人作者"))", "false")
         check("不同书名判为不同书",
-              "\(AutoSourceSwitchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "武动乾坤", otherAuthor: "天蚕土豆"))", "false")
+              "\(RemoteSourceMatchPolicy.sameBook(title: "斗破苍穹", author: "天蚕土豆", otherTitle: "武动乾坤", otherAuthor: "天蚕土豆"))", "false")
         check("作者缺失时只比书名",
-              "\(AutoSourceSwitchPolicy.sameBook(title: "斗破苍穹", author: "", otherTitle: "斗破苍穹", otherAuthor: "天蚕土豆"))", "true")
+              "\(RemoteSourceMatchPolicy.sameBook(title: "斗破苍穹", author: "", otherTitle: "斗破苍穹", otherAuthor: "天蚕土豆"))", "true")
         check("作者带「著」不影响比对",
-              "\(AutoSourceSwitchPolicy.sameBook(title: "A", author: "天蚕土豆", otherTitle: "A", otherAuthor: "天蚕土豆著"))", "true")
+              "\(RemoteSourceMatchPolicy.sameBook(title: "A", author: "天蚕土豆", otherTitle: "A", otherAuthor: "天蚕土豆著"))", "true")
+        check("未知作者视为缺失",
+              "\(RemoteSourceMatchPolicy.sameBook(title: "A", author: "未知作者", otherTitle: "A", otherAuthor: "天蚕土豆"))", "true")
+        check("目录完整：章数接近可换源",
+              "\(RemoteSourceMatchPolicy.isCatalogComplete(target: 1663, origin: 1655))", "true")
+        check("目录完整：章数更多可换源",
+              "\(RemoteSourceMatchPolicy.isCatalogComplete(target: 3000, origin: 1600))", "true")
+        check("目录被截断（999/1663）拒绝换源",
+              "\(RemoteSourceMatchPolicy.isCatalogComplete(target: 999, origin: 1663))", "false")
+        check("目录为空拒绝换源",
+              "\(RemoteSourceMatchPolicy.isCatalogComplete(target: 0, origin: 100))", "false")
+        check("原章数未知时不拦截",
+              "\(RemoteSourceMatchPolicy.isCatalogComplete(target: 10, origin: 0))", "true")
+        check("只有 exact/normalized 可迁移进度",
+              "\(RemoteSourceMatchPolicy.isConfidentMatch(.exact))\(RemoteSourceMatchPolicy.isConfidentMatch(.normalized))\(RemoteSourceMatchPolicy.isConfidentMatch(.fuzzy))\(RemoteSourceMatchPolicy.isConfidentMatch(.ambiguous))",
+              "truetruefalsefalse")
 
-        func candidate(_ kind: ChapterMatchKind, _ confidence: Double, _ count: Int) -> AutoSourceSwitchPolicy.Candidate {
-            AutoSourceSwitchPolicy.Candidate(sourceName: "源", sourceURL: "https://x.com",
-                                             chapterCount: count, matchKind: kind, confidence: confidence)
-        }
-        check("精确匹配且章数接近可接受",
-              "\(AutoSourceSwitchPolicy.accepts(candidate(.exact, 1.0, 1663), originChapterCount: 1655))", "true")
-        check("规范化匹配可接受",
-              "\(AutoSourceSwitchPolicy.accepts(candidate(.normalized, 0.9, 1660), originChapterCount: 1655))", "true")
-        check("模糊匹配一律拒绝",
-              "\(AutoSourceSwitchPolicy.accepts(candidate(.fuzzy, 0.95, 1650), originChapterCount: 1655))", "false")
-        check("歧义匹配一律拒绝",
-              "\(AutoSourceSwitchPolicy.accepts(candidate(.ambiguous, 0.9, 1600), originChapterCount: 1655))", "false")
-        check("可信度不足拒绝",
-              "\(AutoSourceSwitchPolicy.accepts(candidate(.exact, 0.5, 1655), originChapterCount: 1655))", "false")
-        check("同名但章数差异过大拒绝",
-              "\(AutoSourceSwitchPolicy.accepts(candidate(.exact, 1.0, 356), originChapterCount: 1655))", "false")
-        check("章数为 0 拒绝",
-              "\(AutoSourceSwitchPolicy.accepts(candidate(.exact, 1.0, 0), originChapterCount: 1655))", "false")
+        // 15. 半屏换源 ViewModel（真实 MultiSourceSearchEngine + 注入搜索器）
+        print("半屏换源（M18-C3）")
 
-        let bestTwo = AutoSourceSwitchPolicy.best(from: [candidate(.normalized, 0.9, 1600),
-                                                        candidate(.exact, 1.0, 1655)],
-                                                  originChapterCount: 1655)
-        check("多个候选取评分最高", bestTwo?.matchKind.rawValue ?? "nil", "exact")
-        let bestNone = AutoSourceSwitchPolicy.best(from: [candidate(.fuzzy, 0.9, 1655)],
-                                                   originChapterCount: 1655)
-        check("无合格候选返回空", bestNone == nil ? "nil" : "some", "nil")
-        check("章节数差异计算", String(format: "%.2f", AutoSourceSwitchPolicy.chapterCountDelta(target: 1600, origin: 2000)), "0.20")
-        check("章节数缺失时差异为 1", String(format: "%.2f", AutoSourceSwitchPolicy.chapterCountDelta(target: 0, origin: 100)), "1.00")
+        let swA = sampleSource(name: "书源甲", url: "https://switch-a.example")
+        let swB = sampleSource(name: "书源乙", url: "https://switch-b.example")
+        let swC = sampleSource(name: "书源丙", url: "https://switch-c.example")
+        let swD = sampleSource(name: "书源丁", url: "https://switch-d.example")
+        let swOff = sampleSource(name: "停用源", url: "https://switch-off.example", enabled: false)
+
+        let dupHits = [remoteBook("斗破苍穹", author: "天蚕土豆", source: swB,
+                                  chapter: "第1663章 新书大主宰已发"),
+                       remoteBook("斗破苍穹", author: "天蚕土豆", source: swB,
+                                  chapter: "第1663章 新书大主宰已发")]
+        let rematchHits = [remoteBook("斗破苍穹", author: "某同人作者", source: swC)]
+
+        let switchVM = await makeSwitchVM(searcher: { source, _ in
+            switch source.sourceURL {
+            case swB.sourceURL: return dupHits
+            case swC.sourceURL: return rematchHits
+            default: return []
+            }
+        })
+        await switchVM.begin(sources: [swA, swB, swC, swD, swOff])
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        let vmPhase = await switchVM.phase
+        check("搜索结束进入完成态", "\(vmPhase)", "completed")
+        let vmTotal = await switchVM.totalCount
+        check("当前来源与停用源不占搜索任务", "\(vmTotal)", "3")
+        let vmDone = await switchVM.completedCount
+        check("完成任务数与任务总数一致", "\(vmDone)", "3")
+        let vmFound = await switchVM.foundCount
+        check("同名不同作者被过滤", "\(vmFound)", "1")
+        let vmRows = await switchVM.rows
+        check("当前来源占一行且置顶", "\(vmRows.count)-\(vmRows.first?.isCurrent ?? false)", "2-true")
+        check("当前来源书名与最新章", "\(vmRows.first?.sourceName ?? "")|\(vmRows.first?.chapterText ?? "")",
+              "书源甲|第1655章 尾声")
+        check("结果只带书源名与最新章节",
+              "\(vmRows.last?.sourceName ?? "")|\(vmRows.last?.chapterText ?? "")",
+              "书源乙|第1663章 新书大主宰已发")
+        check("同一书源同一本书不重复", "\(vmRows.filter { $0.sourceURL == swB.sourceURL }.count)", "1")
+        let vmProgress = await switchVM.progressFraction
+        check("进度分数完整", String(format: "%.2f", vmProgress), "1.00")
+
+        // 搜索页没带最新章节：按需拉目标目录；拉不到显示「暂无章节信息」。
+        let tocHit = [remoteBook("斗破苍穹", author: "天蚕土豆", source: swB, chapter: "")]
+        let tocLoaded = await makeSwitchVM(searcher: { source, _ in
+            source.sourceURL == swB.sourceURL ? tocHit : []
+        }, toc: { _, _ in ["第一章 陨落的天才", "第1663章 新书大主宰已发"] })
+        await tocLoaded.begin(sources: [swA, swB])
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        let tocRows = await tocLoaded.rows
+        check("无目录摘要时回落到目标目录最后一章", tocRows.last?.chapterText ?? "",
+              "第1663章 新书大主宰已发")
+
+        let tocFailed = await makeSwitchVM(searcher: { source, _ in
+            [remoteBook("斗破苍穹", author: "天蚕土豆", source: source, chapter: "")]
+        }, toc: { _, _ in throw URLError(.timedOut) })
+        await tocFailed.begin(sources: [swA, swB])
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        let failedRows = await tocFailed.rows
+        check("目录取不到时显示暂无章节信息", failedRows.last?.chapterText ?? "", "暂无章节信息")
+
+        // 停止：取消未完成任务，保留已有结果。
+        let slowVM = await makeSwitchVM(searcher: { source, _ in
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            return [remoteBook("斗破苍穹", author: "天蚕土豆", source: source, chapter: "慢结果")]
+        })
+        await slowVM.begin(sources: [swA, swB, swC])
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        await slowVM.stop()
+        let stopPhase = await slowVM.phase
+        check("停止后状态为已停止", "\(stopPhase)", "stopped")
+
+        // 重新搜索：清空上一轮结果与进度。
+        await switchVM.restart(sources: [swA, swB])
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let restartRows = await switchVM.rows
+        check("重新搜索不混入上一轮结果", "\(restartRows.count)", "2")
+
+        // 只点当前来源：不产生换源。
+        await switchVM.select(restartRows[0]) { _, _ in 999 }
+        let afterCurrent = await switchVM.phase
+        check("点击当前来源不触发换源", "\(afterCurrent)", "completed")
+
+        // 正常换源：成功状态与章节数。
+        await switchVM.select(restartRows[1]) { _, _ in 1663 }
+        let okPhase = await switchVM.phase
+        check("换源成功状态", "\(okPhase)", "switchSucceeded")
+        let okName = await switchVM.switchedSourceName
+        let okCount = await switchVM.switchedChapterCount
+        check("成功后记录来源与章数", "\(okName ?? "")|\(okCount)", "书源乙|1663")
+
+        // 换源失败：保留搜索结果，可重试。
+        let failVM = await makeSwitchVM(searcher: { source, _ in
+            [remoteBook("斗破苍穹", author: "天蚕土豆", source: source,
+                        chapter: "第1663章 新书大主宰已发")]
+        })
+        await failVM.begin(sources: [swA, swB])
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let failRows = await failVM.rows
+        await failVM.select(failRows[1]) { _, _ in throw RemoteSourceSwitchError.tocEmpty }
+        let failPhase = await failVM.phase
+        check("换源失败状态", "\(failPhase)", "switchFailed")
+        let failText = await failVM.failureText ?? ""
+        checkContains("失败提示保留原书源", failText, "已保留原书源")
+        let failRowCount = await failVM.rows.count
+        check("失败后结果仍可重试", "\(failRowCount)", "2")
+
+        // 没有其他可用书源。
+        let emptyVM = await makeSwitchVM(searcher: { _, _ in [] })
+        await emptyVM.begin(sources: [swA, swOff])
+        let emptyPhase = await emptyVM.phase
+        check("没有候选来源时为失败态", "\(emptyPhase)", "failed")
+        let emptyText = await emptyVM.failureText ?? ""
+        checkContains("没有候选来源的提示", emptyText, "没有其他可用书源")
 
         // 13. 首末章挑选：跳过封面、封底与前置内容
         let jianlai = ["剑来", "知我", "剑来", "少年无恙", "浩然天下堪舆图",

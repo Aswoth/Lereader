@@ -235,6 +235,66 @@ final class ReaderViewModel: ObservableObject {
         }
     }
 
+    /// 打开换源 Sheet 前调用：先把当前进度落盘，并取消延迟保存。
+    /// 否则换源提交后，旧来源的章节键可能被上一次延迟保存写回，把新进度覆盖掉。
+    func prepareForSourceSwitch() {
+        saveTask?.cancel()
+        saveProgress(immediate: true)
+    }
+
+    /// 换源成功后原地重开文档：按迁移后的章节键与字符位置定位，不退出阅读器。
+    ///
+    /// 只重置「文档 + 排版缓存 + 分页」，阅读设置、书签、笔记、净化规则都不动；
+    /// 旧来源的内容缓存已由 M16 提交流程清理，这里不会再读到旧正文。
+    func reloadAfterSourceSwitch() async {
+        guard book.isRemote else { return }
+        saveTask?.cancel()
+        neighborTask?.cancel()
+        for task in chapterTasks.values { task.cancel() }
+        chapterTasks.removeAll()
+
+        layoutGeneration &+= 1
+        document = nil
+        contents.removeAll()
+        styledContents.removeAll()
+        pageRanges.removeAll()
+        layoutStoreChapters.removeAll()
+        layoutStoreSignature = ""
+        chapterStates.removeAll()
+        chapterErrorText = nil
+        contentUnavailable = false
+        currentSnapshot = nil
+        nextSnapshot = nil
+        previousSnapshot = nil
+        chapterPageCount = 0
+        errorMessage = nil
+        preserveStoredChapterKey = false
+        searchHighlight = nil
+        isLoading = true
+
+        do {
+            let document = try await BookDocumentFactory.makeDocument(for: book)
+            self.document = document
+            guard !document.chapters.isEmpty else {
+                throw BookDocumentError.corruptedFile("没有解析到可阅读的章节")
+            }
+            chapters = document.chapters
+            if !book.remoteChapterKey.isEmpty,
+               let matched = document.chapterIndex(forStableKey: book.remoteChapterKey) {
+                currentChapter = matched
+            } else {
+                currentChapter = min(max(book.lastReadChapter, 0), max(chapters.count - 1, 0))
+            }
+            pendingAnchor = book.lastReadCharOffset > 0 ? book.lastReadCharOffset : nil
+            loadAnnotations()
+            isLoading = false
+            await relayout(anchor: pendingAnchor, chapter: currentChapter)
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            isLoading = false
+        }
+    }
+
     /// 关闭阅读器：保存进度与阅读时长。
     func close() {
         neighborTask?.cancel()
