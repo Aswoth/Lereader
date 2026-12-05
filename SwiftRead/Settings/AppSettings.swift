@@ -50,6 +50,18 @@ final class AppSettings: ObservableObject {
     @Published var dimBrightnessInDarkTheme: Bool {
         didSet { persist() }
     }
+    /// 底部菜单栏隐藏开关：隐藏「发现」Tab。
+    @Published var hideDiscoverTab: Bool {
+        didSet { persist() }
+    }
+    /// 底部菜单栏隐藏开关：隐藏「书签」Tab。
+    @Published var hideBookmarksTab: Bool {
+        didSet { persist() }
+    }
+    /// 底部菜单栏隐藏开关：隐藏「搜索」Tab。
+    @Published var hideSearchTab: Bool {
+        didSet { persist() }
+    }
 
     private let storageKey = "swiftread.settings.global"
 
@@ -64,6 +76,10 @@ final class AppSettings: ObservableObject {
         /// 旧数据中不存在，解码时使用默认值。
         var appAccentHex: String?
         var appAppearanceMode: AppAppearanceMode?
+        /// 旧数据中不存在，解码时默认全部显示（false = 不隐藏）。
+        var hideDiscoverTab: Bool?
+        var hideBookmarksTab: Bool?
+        var hideSearchTab: Bool?
     }
 
     init() {
@@ -78,6 +94,9 @@ final class AppSettings: ObservableObject {
             nightEndHour = snapshot.nightEndHour
             nightThemeID = snapshot.nightThemeID
             dimBrightnessInDarkTheme = snapshot.dimBrightnessInDarkTheme
+            hideDiscoverTab = snapshot.hideDiscoverTab ?? false
+            hideBookmarksTab = snapshot.hideBookmarksTab ?? false
+            hideSearchTab = snapshot.hideSearchTab ?? false
         } else {
             defaults = ReadingSettings()
             appAccentHex = "#2F634F"
@@ -88,6 +107,9 @@ final class AppSettings: ObservableObject {
             nightEndHour = 7
             nightThemeID = "night"
             dimBrightnessInDarkTheme = false
+            hideDiscoverTab = false
+            hideBookmarksTab = false
+            hideSearchTab = false
         }
     }
 
@@ -136,7 +158,10 @@ final class AppSettings: ObservableObject {
                                 nightThemeID: nightThemeID,
                                 dimBrightnessInDarkTheme: dimBrightnessInDarkTheme,
                                 appAccentHex: appAccentHex,
-                                appAppearanceMode: appAppearanceMode)
+                                appAppearanceMode: appAppearanceMode,
+                                hideDiscoverTab: hideDiscoverTab,
+                                hideBookmarksTab: hideBookmarksTab,
+                                hideSearchTab: hideSearchTab)
         if let data = try? JSONEncoder().encode(snapshot) {
             UserDefaults.standard.set(data, forKey: storageKey)
         }

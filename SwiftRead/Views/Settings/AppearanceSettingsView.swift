@@ -64,6 +64,16 @@ struct AppearanceSettingsView: View {
             } footer: {
                 Text("主题色用于 Tab 栏、按钮与设置页强调色。")
             }
+
+            Section {
+                Toggle("隐藏「发现」", isOn: $appSettings.hideDiscoverTab)
+                Toggle("隐藏「书签」", isOn: $appSettings.hideBookmarksTab)
+                Toggle("隐藏「搜索」", isOn: $appSettings.hideSearchTab)
+            } header: {
+                Text("底部菜单栏")
+            } footer: {
+                Text("开启后对应按钮从底部菜单栏隐藏，默认全部显示。书架与设置固定显示，可随时回到这里重新打开。")
+            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("外观")

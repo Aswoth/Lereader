@@ -49,34 +49,46 @@ struct RootTabView: View {
         }
     }
 
+    /// 底部菜单栏实际显示的 Tab。书架与设置固定显示，
+    /// 发现 / 书签 / 搜索可在外观设置里隐藏（默认全部显示）。
+    private var visibleTabs: [RootTab] {
+        RootTab.allCases.filter { tab in
+            switch tab {
+            case .discover: return !appSettings.hideDiscoverTab
+            case .bookmarks: return !appSettings.hideBookmarksTab
+            case .search: return !appSettings.hideSearchTab
+            case .library, .settings: return true
+            }
+        }
+    }
+
+    /// 隐藏开关组合的签名：任一变化时触发选中项兜底检查。
+    private var hiddenTabsSignature: String {
+        "\(appSettings.hideDiscoverTab)-\(appSettings.hideBookmarksTab)-\(appSettings.hideSearchTab)"
+    }
+
     var body: some View {
         TabView(selection: $router.selection) {
-            LibraryView()
-                .tabItem { Label(RootTab.library.title, systemImage: RootTab.library.symbolName) }
-                .tag(RootTab.library)
-
-            DiscoverView()
-                .tabItem { Label(RootTab.discover.title, systemImage: RootTab.discover.symbolName) }
-                .tag(RootTab.discover)
-
-            BookmarksView()
-                .tabItem { Label(RootTab.bookmarks.title, systemImage: RootTab.bookmarks.symbolName) }
-                .tag(RootTab.bookmarks)
-
-            SettingsView()
-                .tabItem { Label(RootTab.settings.title, systemImage: RootTab.settings.symbolName) }
-                .tag(RootTab.settings)
-
-            // 搜索页实例由 TabView 持有：切走再切回不会重建，关键词、范围、
-            // 结果和滚动位置都留在原处，也不会重复发起搜索。
-            GlobalSearchView()
-                .tabItem { Label(RootTab.search.title, systemImage: RootTab.search.symbolName) }
-                .tag(RootTab.search)
+            ForEach(visibleTabs, id: \.rawValue) { tab in
+                tabContent(for: tab)
+                    .tabItem { Label(tab.title, systemImage: tab.symbolName) }
+                    .tag(tab)
+            }
         }
         .environmentObject(openCenter)
         .environmentObject(router)
         .tint(Color(hex: appSettings.appAccentHex))
         .preferredColorScheme(preferredScheme)
+        // 程序化跳转可能指向已隐藏的 Tab（如书源页放大镜打开搜索）：
+        // 统一兜底回书架，避免 TabView 选中一个不存在的 tag。
+        .onChange(of: router.selection) { _, newValue in
+            guard !visibleTabs.contains(newValue) else { return }
+            router.selection = .library
+        }
+        .onChange(of: hiddenTabsSignature) { _, _ in
+            guard !visibleTabs.contains(router.selection) else { return }
+            router.selection = .library
+        }
         // 系统「打开方式」/ 分享到本 App：先切回书架，再交给书架页统一的导入服务。
         .onOpenURL { url in
             handleOpenURL(url)
@@ -98,6 +110,19 @@ struct RootTabView: View {
                 await BookSourceDiagnostics.shared.run(sources: BookSourceStore.shared.sources)
             }
             #endif
+        }
+    }
+
+    /// 各 Tab 的页面内容。搜索页实例仍由 TabView 持有：切走再切回不会重建；
+    /// Tab 被隐藏再重新打开时实例会重建，属于隐藏功能的预期行为。
+    @ViewBuilder
+    private func tabContent(for tab: RootTab) -> some View {
+        switch tab {
+        case .library: LibraryView()
+        case .discover: DiscoverView()
+        case .bookmarks: BookmarksView()
+        case .settings: SettingsView()
+        case .search: GlobalSearchView()
         }
     }
 
