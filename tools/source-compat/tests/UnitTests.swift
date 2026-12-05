@@ -2517,7 +2517,14 @@ struct UnitTests {
         let raceCategory = await browseVM.selectedCategory?.name ?? "nil"
         check("竞态后选中分类正确", raceCategory, "玄幻")
         let callList = await browseLog.books
-        check("每次分类切换都会重新请求", "\(callList.count)", "3")
+        // 玄幻(初始) + 都市(切换)；切回玄幻直接恢复分页状态，不再重新请求。
+        check("切回已加载分类不重复请求", "\(callList.count)", "2")
+
+        // 分页状态恢复：切回玄幻时书籍原样回来，页码进度保留
+        let restoredBooks = await browseVM.books.map(\.name).joined(separator: ",")
+        check("切回分类恢复已加载书籍", restoredBooks, "书-玄幻")
+        let restoredHasMore = await MainActor.run { browseVM.hasMore }
+        check("切回分类保留翻页进度", "\(restoredHasMore)", "true")
 
         // 禁用：停止请求、清空数据
         await MainActor.run { browseVM.markSourceUnavailable() }
@@ -2525,7 +2532,7 @@ struct UnitTests {
         check("书源禁用后进入不可用状态", "\(unavailable)", "true")
         await browseVM.select(BookSourceCategory(name: "都市", url: "https://demo.example/2"))
         let afterDisableCalls = await browseLog.books.count
-        check("禁用后不再发请求", "\(afterDisableCalls)", "3")
+        check("禁用后不再发请求", "\(afterDisableCalls)", "2")
         let clearedBooks = await browseVM.books.count
         check("禁用后清空书籍", "\(clearedBooks)", "0")
 
@@ -2547,6 +2554,209 @@ struct UnitTests {
         let restoredCategory = await restoreVM.selectedCategory?.name ?? "nil"
         check("返回同一书源恢复上次分类", restoredCategory, "都市")
         UserDefaults().removePersistentDomain(forName: browseSuite)
+
+        // 18. 发现页无限滚动分页：逐页追加、去重、并发保护、失败重试、状态隔离
+        actor PageLog {
+            private var pages: [Int] = []
+            func note(_ page: Int) { pages.append(page) }
+            var recorded: [Int] { pages }
+        }
+
+        func pgPageBooks(_ source: BookSource, _ tag: String, from: Int, to: Int) -> [RemoteBook] {
+            (from..<to).map { i in
+                RemoteBook(sourceID: source.id, name: "书-\(tag)-\(i)", author: "作者", kind: "",
+                           intro: "", coverURL: "", bookURL: "https://demo.example/b/\(tag)/\(i)",
+                           lastChapter: "")
+            }
+        }
+
+        let pgPageLog = PageLog()
+        let pgPageVM = await MainActor.run {
+            SourceBrowseViewModel(source: srcAlpha,
+                                  defaults: UserDefaults(suiteName: "M18E-page-\(UUID().uuidString)")!,
+                                  categoriesLoader: { _ in
+                                      [BookSourceCategory(name: "排行", url: "https://demo.example/rank_{{page}}.html")]
+                                  },
+                                  booksLoader: { _, source, page, _ in
+                                      await pgPageLog.note(page)
+                                      switch page {
+                                      case 1: return pgPageBooks(source, "p", from: 0, to: 20)
+                                      case 2: return pgPageBooks(source, "p", from: 20, to: 40)
+                                      case 3: return pgPageBooks(source, "p", from: 40, to: 60)
+                                      default: throw BookSourceServiceError.emptyResult
+                                      }
+                                  })
+        }
+        await pgPageVM.start()
+        let pgPage1Count = await pgPageVM.books.count
+        check("分页第一页加载", "\(pgPage1Count)", "20")
+        let pgPage1HasMore = await pgPageVM.hasMore
+        check("第一页后还有更多", "\(pgPage1HasMore)", "true")
+
+        await pgPageVM.loadMore()
+        let pgPage2Count = await pgPageVM.books.count
+        check("滚动加载第二页", "\(pgPage2Count)", "40")
+        let pgAfterPage2 = await pgPageLog.recorded
+        check("第二页请求页码递增", "\(pgAfterPage2)", "[1, 2]")
+
+        await pgPageVM.loadMore()
+        let pgPage3Count = await pgPageVM.books.count
+        check("继续加载第三页", "\(pgPage3Count)", "60")
+        let pgPage3IDs = await pgPageVM.books.map(\.id)
+        check("逐页追加无重复书籍", "\(Set(pgPage3IDs).count)", "60")
+
+        await pgPageVM.loadMore()
+        let pgEndHasMore = await pgPageVM.hasMore
+        let pgEndCount = await pgPageVM.books.count
+        check("到达最后一页停止", "\(pgEndHasMore)", "false")
+        check("到头时保留已有书籍", "\(pgEndCount)", "60")
+        await pgPageVM.loadMore()
+        let pgFinalCalls = await pgPageLog.recorded
+        check("没有更多后不再发请求", "\(pgFinalCalls)", "[1, 2, 3, 4]")
+
+        // 下一页整页都是已加载过的书（站点重复返回旧内容）→ 去重后判定到头
+        let pgDupLog = PageLog()
+        let pgDupVM = await MainActor.run {
+            SourceBrowseViewModel(source: srcAlpha,
+                                  defaults: UserDefaults(suiteName: "M18E-dup-\(UUID().uuidString)")!,
+                                  categoriesLoader: { _ in
+                                      [BookSourceCategory(name: "重复", url: "https://demo.example/dup_{{page}}.html")]
+                                  },
+                                  booksLoader: { _, source, page, _ in
+                                      await pgDupLog.note(page)
+                                      if page == 1 { return pgPageBooks(source, "d", from: 0, to: 20) }
+                                      return pgPageBooks(source, "d", from: 0, to: 20)
+                                  })
+        }
+        await pgDupVM.start()
+        await pgDupVM.loadMore()
+        let pgDupCount = await pgDupVM.books.count
+        let pgDupHasMore = await pgDupVM.hasMore
+        check("下一页重复书籍去重", "\(pgDupCount)", "20")
+        check("重复页判定没有更多", "\(pgDupHasMore)", "false")
+
+        // 并发保护：快速滑动连续触发只发一次请求
+        let pgSlowLog = PageLog()
+        let pgSlowVM = await MainActor.run {
+            SourceBrowseViewModel(source: srcAlpha,
+                                  defaults: UserDefaults(suiteName: "M18E-slow-\(UUID().uuidString)")!,
+                                  categoriesLoader: { _ in
+                                      [BookSourceCategory(name: "慢页", url: "https://demo.example/slow_{{page}}.html")]
+                                  },
+                                  booksLoader: { _, source, page, _ in
+                                      await pgSlowLog.note(page)
+                                      if page == 1 { return pgPageBooks(source, "s", from: 0, to: 20) }
+                                      if page == 2 {
+                                          try await Task.sleep(nanoseconds: 150_000_000)
+                                          return pgPageBooks(source, "s", from: 20, to: 40)
+                                      }
+                                      throw BookSourceServiceError.emptyResult
+                                  })
+        }
+        await pgSlowVM.start()
+        async let firstLoad = pgSlowVM.loadMore()
+        async let secondLoad = pgSlowVM.loadMore()
+        _ = await (firstLoad, secondLoad)
+        let pgSlowCalls = await pgSlowLog.recorded
+        let pgSlowCount = await pgSlowVM.books.count
+        check("并发触发只请求一次下一页", "\(pgSlowCalls)", "[1, 2]")
+        check("并发下书籍不重复", "\(pgSlowCount)", "40")
+
+        // 失败：保留已有书籍，滚动不自动重试，手动重试恢复
+        let pgFailLog = PageLog()
+        let pgFailVM = await MainActor.run {
+            SourceBrowseViewModel(source: srcAlpha,
+                                  defaults: UserDefaults(suiteName: "M18E-fail-\(UUID().uuidString)")!,
+                                  categoriesLoader: { _ in
+                                      [BookSourceCategory(name: "会挂", url: "https://demo.example/fail_{{page}}.html")]
+                                  },
+                                  booksLoader: { _, source, page, _ in
+                                      await pgFailLog.note(page)
+                                      let page2Tries = await pgFailLog.recorded.filter { $0 == 2 }.count
+                                      if page == 1 { return pgPageBooks(source, "f", from: 0, to: 20) }
+                                      if page == 2 && page2Tries == 1 {
+                                          throw BookSourceServiceError.ruleFailed("网络错误")
+                                      }
+                                      if page == 2 { return pgPageBooks(source, "f", from: 20, to: 40) }
+                                      throw BookSourceServiceError.emptyResult
+                                  })
+        }
+        await pgFailVM.start()
+        await pgFailVM.loadMore()
+        let pgFailCount = await pgFailVM.books.count
+        let pgFailError = await pgFailVM.nextPageError
+        check("下一页失败保留已有书籍", "\(pgFailCount)", "20")
+        check("下一页失败给出重试标记", "\(pgFailError?.isEmpty == false)", "true")
+        await pgFailVM.loadMore()
+        let pgFailCalls = await pgFailLog.recorded
+        check("失败后滚动不自动重试", "\(pgFailCalls)", "[1, 2]")
+        await pgFailVM.retryNextPage()
+        let pgRetryCount = await pgFailVM.books.count
+        let pgRetryError = await pgFailVM.nextPageError
+        check("手动重试成功追加下一页", "\(pgRetryCount)", "40")
+        check("重试成功后清除失败标记", "\(pgRetryError == nil)", "true")
+
+        // 分类隔离：每个分类独立页码，切走再切回恢复进度
+        actor KeyLog {
+            private var keys: [String] = []
+            func note(_ key: String) { keys.append(key) }
+            var recorded: [String] { keys }
+        }
+        let pgIsoLog = KeyLog()
+        let pgIsoVM = await MainActor.run {
+            SourceBrowseViewModel(source: srcAlpha,
+                                  defaults: UserDefaults(suiteName: "M18E-iso-\(UUID().uuidString)")!,
+                                  categoriesLoader: { _ in
+                                      [BookSourceCategory(name: "玄幻", url: "https://demo.example/rank_{{page}}.html"),
+                                       BookSourceCategory(name: "都市", url: "https://demo.example/city_{{page}}.html")]
+                                  },
+                                  booksLoader: { category, source, page, _ in
+                                      await pgIsoLog.note("\(category.name)#\(page)")
+                                      if page > 2 { throw BookSourceServiceError.emptyResult }
+                                      let base = category.name == "玄幻" ? 0 : 100
+                                      let start = base + (page - 1) * 20
+                                      return pgPageBooks(source, category.name, from: start, to: start + 20)
+                                  })
+        }
+        await pgIsoVM.start()
+        await pgIsoVM.loadMore()
+        await pgIsoVM.select(BookSourceCategory(name: "都市", url: "https://demo.example/city_{{page}}.html"))
+        let pgIsoCityCount = await pgIsoVM.books.count
+        check("切换分类显示新分类第一页", "\(pgIsoCityCount)", "20")
+        let pgIsoCityFirst = await pgIsoVM.books.first?.name ?? ""
+        check("新分类是自己的书", pgIsoCityFirst, "书-都市-100")
+        await pgIsoVM.loadMore()
+        let pgIsoCityPage2 = await pgIsoVM.books.count
+        check("新分类独立翻页", "\(pgIsoCityPage2)", "40")
+        await pgIsoVM.select(BookSourceCategory(name: "玄幻", url: "https://demo.example/rank_{{page}}.html"))
+        let pgIsoBackCount = await pgIsoVM.books.count
+        check("切回原分类恢复分页状态", "\(pgIsoBackCount)", "40")
+        await pgIsoVM.loadMore()
+        let pgIsoEndHasMore = await pgIsoVM.hasMore
+        check("恢复后页码接着走", "\(pgIsoEndHasMore)", "false")
+        let pgIsoKeys = await pgIsoLog.recorded
+        check("各分类页码请求独立", "\(pgIsoKeys)", "[\"玄幻#1\", \"玄幻#2\", \"都市#1\", \"都市#2\", \"玄幻#3\"]")
+
+        // 单页分类：地址不随页码变化，不再发无效请求
+        let pgSingleLog = PageLog()
+        let pgSingleVM = await MainActor.run {
+            SourceBrowseViewModel(source: srcAlpha,
+                                  defaults: UserDefaults(suiteName: "M18E-single-\(UUID().uuidString)")!,
+                                  categoriesLoader: { _ in
+                                      [BookSourceCategory(name: "单页", url: "https://demo.example/all")]
+                                  },
+                                  booksLoader: { _, source, page, _ in
+                                      await pgSingleLog.note(page)
+                                      if page == 1 { return pgPageBooks(source, "one", from: 0, to: 20) }
+                                      throw BookSourceServiceError.emptyResult
+                                  })
+        }
+        await pgSingleVM.start()
+        await pgSingleVM.loadMore()
+        let pgSingleHasMore = await pgSingleVM.hasMore
+        let pgSingleCalls = await pgSingleLog.recorded
+        check("单页分类判定没有更多", "\(pgSingleHasMore)", "false")
+        check("单页分类不发无效请求", "\(pgSingleCalls)", "[1]")
 
         // 分类为空：不请求书籍
         let emptyLog = CallLog()

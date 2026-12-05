@@ -200,11 +200,13 @@ struct SourceBrowseView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .onAppear { vm.loadMoreIfNeeded(near: book) }
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
             .padding(.bottom, 96)
+            pagingFooter
         }
         .refreshable { await vm.reload() }
     }
@@ -249,14 +251,44 @@ struct SourceBrowseView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onAppear { vm.loadMoreIfNeeded(near: book) }
 
                     Divider().padding(.leading, 96)
                 }
             }
             .padding(.top, 4)
             .padding(.bottom, 96)
+            pagingFooter
         }
         .refreshable { await vm.reload() }
+    }
+
+    /// 分页底部状态：加载中一个小指示器，失败给重试；
+    /// 没有更多时什么都不显示，不再发请求。
+    @ViewBuilder
+    private var pagingFooter: some View {
+        if !vm.books.isEmpty && vm.hasMore {
+            if vm.isLoadingMore {
+                ProgressView()
+                    .tint(accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 18)
+            } else if vm.nextPageError != nil {
+                Button {
+                    Task { await vm.retryNextPage() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(width: 44, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.bordered)
+                .tint(accent)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 12)
+                .accessibilityLabel("重试加载下一页")
+            }
+        }
     }
 
     private func errorState(_ message: String) -> some View {

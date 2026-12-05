@@ -183,8 +183,9 @@ final class BookSourceService {
             let rawURL = (dict["url"] as? String) ?? ""
             guard !title.isEmpty else { continue }
             let url = rawURL.trimmingCharacters(in: .whitespaces).isEmpty ? source.sourceURL : rawURL
-            items.append(BookSourceCategory(name: title,
-                                            url: expandPage(url, page: 1, source: source)))
+            // 保留 {{page}} / <首页,后续页> 模板，翻页时由 prepareRequest 按页展开；
+            // 在这里提前按第 1 页展开会把页码烧死，第二页就再也请求不到。
+            items.append(BookSourceCategory(name: title, url: url))
         }
         return items
     }
@@ -1130,7 +1131,10 @@ final class BookSourceService {
                                 page: Int = 1,
                                 keyword: String? = nil,
                                 base: LegadoRequestSpec? = nil) -> LegadoRequestSpec? {
-        let context = LegadoRuleContext(source: source, baseURL: URL(string: source.sourceURL))
+        // 页码必须进上下文：`{{page}}` / `{{page-1}}` / `{{page == 1 ? ...}}`
+        // 这类模板由 expandTemplates 按 JS 求值，上下文里写死 page=1
+        // 会让所有翻页请求塌缩成第一页（expandPage 再替换时占位符已经没了）。
+        let context = LegadoRuleContext(source: source, baseURL: URL(string: source.sourceURL), page: page)
         var expanded = LegadoRuleEngine.expandTemplates(raw, item: nil, document: nil, context: context) ?? raw
         // 先处理 `<首页后缀,后续页后缀>` 这种分页写法，再交给 URL 选项解析。
         expanded = expandPage(expanded, page: page, source: source)
