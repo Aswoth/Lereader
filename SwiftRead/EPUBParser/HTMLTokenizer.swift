@@ -138,46 +138,7 @@ enum HTMLTokenizer {
     }
 
     static func decodeEntities(_ input: String) -> String {
-        guard input.contains("&") else { return input }
-        var result = input
-        let named: [String: String] = [
-            "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'",
-            "&nbsp;": " ", "&mdash;": "—", "&ndash;": "–", "&hellip;": "…",
-            "&ldquo;": "“", "&rdquo;": "”", "&lsquo;": "‘", "&rsquo;": "’",
-            "&middot;": "·", "&times;": "×", "&copy;": "©"
-        ]
-        for (key, value) in named {
-            result = result.replacingOccurrences(of: key, with: value)
-        }
-        if result.contains("&#") {
-            result = decodeNumericEntities(result)
-        }
-        return result
-    }
-
-    private static func decodeNumericEntities(_ input: String) -> String {
-        var result = ""
-        var index = input.startIndex
-        while index < input.endIndex {
-            if input[index] == "&",
-               let semicolon = input[index...].firstIndex(of: ";"),
-               semicolon > index {
-                let entity = String(input[index..<semicolon])
-                var scalarValue: UInt32?
-                if entity.hasPrefix("&#x") || entity.hasPrefix("&#X") {
-                    scalarValue = UInt32(entity.dropFirst(3), radix: 16)
-                } else if entity.hasPrefix("&#") {
-                    scalarValue = UInt32(entity.dropFirst(2))
-                }
-                if let value = scalarValue, let scalar = Unicode.Scalar(value) {
-                    result.append(Character(scalar))
-                    index = input.index(after: semicolon)
-                    continue
-                }
-            }
-            result.append(input[index])
-            index = input.index(after: index)
-        }
-        return result
+        // 委托给统一的单遍解码器（补全 &emsp;/&ensp; 等命名实体，且无二次解码风险）。
+        HTMLEntity.decode(input)
     }
 }

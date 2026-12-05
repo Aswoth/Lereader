@@ -3489,6 +3489,54 @@ struct UnitTests {
             }
         }
 
+        // ===== 20. HTML 实体统一解码 =====
+        print("\n—— 20. HTML 实体统一解码 ——")
+        func unescape(_ s: String) -> String {
+            s.replacingOccurrences(of: "\u{3000}", with: "⟦全角⟧")
+                .replacingOccurrences(of: "\u{2002}", with: "⟦半宽⟧")
+                .replacingOccurrences(of: "\u{2003}", with: "⟦EM⟧")
+                .replacingOccurrences(of: "\u{00A0}", with: "⟦NBSP⟧")
+                .replacingOccurrences(of: "\u{2009}", with: "⟦细⟧")
+        }
+        func checkEntity(_ name: String, _ input: String, _ expected: String) {
+            check(name, unescape(HTMLEntity.decode(input)), unescape(expected))
+        }
+        checkEntity("emsp → 全角空格", "&emsp;", "\u{3000}")
+        checkEntity("emsp 连续两个", "&emsp;&emsp;", "\u{3000}\u{3000}")
+        checkEntity("emsp 连续三个", "&emsp;&emsp;&emsp;", "\u{3000}\u{3000}\u{3000}")
+        checkEntity("ensp → 半角宽空格", "&ensp;", "\u{2002}")
+        checkEntity("nbsp → 不换行空格", "&nbsp;", "\u{00A0}")
+        checkEntity("nbsp 连续两个", "&nbsp;&nbsp;", "\u{00A0}\u{00A0}")
+        checkEntity("十进制实体 &#8195;", "&#8195;", "\u{2003}")
+        checkEntity("十六进制实体 &#x2003;", "&#x2003;", "\u{2003}")
+        checkEntity("十六进制大写 &#X3000;", "&#X3000;", "\u{3000}")
+        checkEntity("十进制 &#160;", "&#160;", "\u{00A0}")
+        checkEntity("&amp; → &", "&amp;", "&")
+        checkEntity("&lt;/&gt;", "&lt;a&gt;", "<a>")
+        checkEntity("&quot;/&apos;", "&quot;x&quot;", "\"x\"")
+        checkEntity("&hellip; → …", "&hellip;&hellip;", "……")
+        checkEntity("&mdash;/&middot;", "&mdash;&middot;", "—·")
+        checkEntity("大小写不敏感", "&EMSP;&Nbsp;", "\u{3000}\u{00A0}")
+        // 关键防双重解码用例
+        checkEntity("&amp;emsp; 保留字面", "&amp;emsp;", "&emsp;")
+        checkEntity("&amp;amp;emsp; 单遍展开", "&amp;amp;emsp;", "&amp;emsp;")
+        checkEntity("&amp;lt; 保留字面", "&amp;lt;", "&lt;")
+        checkEntity("未知实体原样保留", "&foobar;x", "&foobar;x")
+        checkEntity("缺分号畸形原样保留", "&emsp x", "&emsp x")
+        checkEntity("普通中文原样", "萧炎望着天空", "萧炎望着天空")
+        checkEntity("已解码正文不变化", "\u{3000}\u{3000}萧炎", "\u{3000}\u{3000}萧炎")
+        checkEntity("普通 & 符号不误伤", "A & B 公司", "A & B 公司")
+        checkEntity("正文混排", "第一段&emsp;&emsp;正文&hellip;", "第一段\u{3000}\u{3000}正文…")
+        check("检测：含已知实体", "\(HTMLEntity.containsKnownEntity("x&emsp;y"))", "true")
+        check("检测：数字实体", "\(HTMLEntity.containsKnownEntity("x&#8195;y"))", "true")
+        check("检测：纯中文跳过", "\(HTMLEntity.containsKnownEntity("萧炎望着天空"))", "false")
+        check("检测：普通 & 跳过", "\(HTMLEntity.containsKnownEntity("A & B"))", "false")
+        // 三处既有解码器统一委托后行为一致
+        check("HTMLEngine 委托", unescape(HTMLDocument.decodeEntities("&emsp;&emsp;缩进")), "⟦全角⟧⟦全角⟧缩进")
+        check("HTMLEngine 委托：单遍", unescape(HTMLDocument.decodeEntities("&amp;emsp;")), "&emsp;")
+        check("EPUB Tokenizer 委托", unescape(HTMLTokenizer.decodeEntities("&emsp;&ensp;缩进")), "⟦全角⟧⟦半宽⟧缩进")
+        check("BookSummaryText 委托", unescape(HTMLTextExtractor.decodeEntities(in: "&emsp;简介")), "⟦全角⟧简介")
+
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)
     }

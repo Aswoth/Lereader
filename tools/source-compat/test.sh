@@ -40,6 +40,7 @@ cp "$ROOT/SwiftRead/Services/BookSource/"{LegadoCompat,XPathEngine,JsoupBridge,B
 # 书籍删除隔离测试：真实模型 + LibraryStore + 路径安全层，BookFileStore 用测试替身。
 cp "$ROOT/SwiftRead/Models/"{Book,ReadingProgress,ReplacementRule,PageContent}.swift "$WORK/"
 cp "$ROOT/SwiftRead/Services/"{BookFilePathSafety,LibraryStore}.swift "$WORK/"
+cp "$ROOT/SwiftRead/Services/HTMLEntity.swift" "$WORK/"
 cp "$ROOT/tools/source-compat/tests/BookFileStoreTestStub.swift" "$WORK/"
 cp "$ROOT/tools/source-compat/tests/UnitTests.swift" "$WORK/"
 

@@ -45,51 +45,18 @@ enum HTMLTextExtractor {
         return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
     }
 
-    private static let namedEntities: [String: String] = [
-        "nbsp": " ", "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'",
-        "mdash": "—", "ndash": "–", "hellip": "…", "middot": "·", "times": "×",
-        "ldquo": "“", "rdquo": "”", "lsquo": "‘", "rsquo": "’", "laquo": "«", "raquo": "»",
-        "emsp": " ", "ensp": " ", "thinsp": " ", "copy": "©", "reg": "®", "deg": "°"
-    ]
-
-    /// 解码 HTML 实体：先处理常见命名实体，再处理 `&#xxx;` / `&#xHHHH;`。
+    /// 解码 HTML 实体：委托给统一的单遍解码器（补全 &emsp; 等命名实体，
+    /// 并消除循环替换带来的二次解码风险）。
     static func decodeEntities(in text: String) -> String {
-        guard text.contains("&") else { return text }
-        var result = text
-        for (name, value) in namedEntities {
-            result = result.replacingOccurrences(of: "&\(name);", with: value, options: .caseInsensitive)
-        }
-        guard result.contains("&#") else { return result }
-        return decodeNumericEntities(in: result)
-    }
-
-    private static func decodeNumericEntities(in text: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: "&#(x?)([0-9a-fA-F]+);") else { return text }
-        let ns = text as NSString
-        var result = ""
-        var cursor = 0
-        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-            if match.range.location > cursor {
-                result += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
-            }
-            let isHex = ns.substring(with: match.range(at: 1)).lowercased() == "x"
-            let digits = ns.substring(with: match.range(at: 2))
-            if let value = UInt32(digits, radix: isHex ? 16 : 10),
-               let scalar = Unicode.Scalar(value) {
-                result.append(Character(scalar))
-            }
-            cursor = NSMaxRange(match.range)
-        }
-        if cursor < ns.length {
-            result += ns.substring(from: cursor)
-        }
-        return result
+        HTMLEntity.decode(text)
     }
 
     /// 折叠空白：行内多空格并一个，连续空行最多保留一行。
+    /// 简介场景下 NBSP 一并折叠为普通空格（正文阅读路径保留 NBSP，不受影响）。
     private static func normalize(_ text: String) -> String {
         let unified = text.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
         var lines: [String] = []
         for line in unified.split(separator: "\n", omittingEmptySubsequences: false) {
             let collapsed = line.replacingOccurrences(of: "[\\t ]+", with: " ", options: .regularExpression)

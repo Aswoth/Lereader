@@ -265,30 +265,9 @@ final class HTMLDocument {
     }
 
     static func decodeEntities(_ text: String) -> String {
-        guard text.contains("&") else { return text }
-        var result = text
-        let map = ["&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">",
-                   "&quot;": "\"", "&#39;": "'", "&apos;": "'", "&ldquo;": "“",
-                   "&rdquo;": "”", "&hellip;": "…", "&mdash;": "—", "&middot;": "·"]
-        for (key, value) in map { result = result.replacingOccurrences(of: key, with: value) }
-        // 数字实体
-        if result.contains("&#") {
-            let regex = try? NSRegularExpression(pattern: "&#(x?)([0-9A-Fa-f]+);")
-            let ns = result as NSString
-            var replacements: [(NSRange, String)] = []
-            regex?.enumerateMatches(in: result, range: NSRange(location: 0, length: ns.length)) { match, _, _ in
-                guard let match else { return }
-                let hex = ns.substring(with: match.range(at: 1)).isEmpty == false
-                let digits = ns.substring(with: match.range(at: 2))
-                if let code = UInt32(digits, radix: hex ? 16 : 10), let scalar = Unicode.Scalar(code) {
-                    replacements.append((match.range, String(Character(scalar))))
-                }
-            }
-            for (range, value) in replacements.reversed() {
-                result = (result as NSString).replacingCharacters(in: range, with: value)
-            }
-        }
-        return result
+        // 委托给统一的单遍解码器：旧实现逐个 key 循环替换，
+        // `&amp;emsp;` 会在先替换 `&amp;` 后被第二轮错误展开成空格。
+        HTMLEntity.decode(text)
     }
 
     // MARK: - 选择器

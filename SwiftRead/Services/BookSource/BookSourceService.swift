@@ -877,10 +877,12 @@ final class BookSourceService {
         guard !values.isEmpty else { return "" }
         let raw = values.joined(separator: "\n")
         // 规则返回 HTML（`@html` / `@all`）时按块级标签转换段落，纯文本直接归一化。
+        // HTML 路径的实体由解析器在文本节点上解码；纯文本/JSON 路径没有解析器代劳，
+        // 必须在这里解码一次，否则 `&emsp;&emsp;` 会原样直达阅读页与缓存。
         if raw.contains("<") && raw.contains(">") {
             return HTMLDocument.parse(raw).root.plainTextValue
         }
-        return raw
+        return HTMLEntity.decode(raw)
     }
 
     private func normalizeContent(_ text: String) -> String {

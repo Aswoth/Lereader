@@ -87,7 +87,11 @@ final class RemoteBookDocument: BookDocument {
         if let cached = contentCache[cacheKey] { return cached }
 
         let remote = remoteChapters[chapterIndex]
-        let raw = try await cache.text(for: remote, link: link)
+        let cachedText = try await cache.text(for: remote, link: link)
+        // 旧版缓存的正文可能仍带着 `&emsp;` 这类未解码实体（修复前纯文本/JSON 路径
+        // 不做实体解码）。检测到已知实体才单遍解码一次：新缓存已正确解码，零成本跳过；
+        // 不清空旧缓存，靠读取时兜底保证显示正确。
+        let raw = HTMLEntity.containsKnownEntity(cachedText) ? HTMLEntity.decode(cachedText) : cachedText
         // 净化在后台线程执行：规则引擎的耗时随正文规模与规则数量线性增长，
         // 绝不能阻塞主线程（content(of:) 本身在 MainActor 上）。
         // 传入的是磁盘缓存里的原始正文；净化结果不回写缓存，保证关掉净化后能还原。
