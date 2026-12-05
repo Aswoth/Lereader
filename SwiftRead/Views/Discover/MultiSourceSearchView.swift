@@ -6,6 +6,10 @@ import SwiftData
 /// 输入书名或作者后按提交键开始搜索，同时向所有「已启用 + 有搜索规则」的书源发请求；
 /// 结果按书源分列，来源名称始终可见，同名书不会跨书源合并。
 struct MultiSourceSearchView: View {
+    /// 单源搜索：非 nil 时只搜这一个书源，且不会因为全局配置扩大搜索范围。
+    /// 传 nil（默认）保持原有的全部已启用书源搜索。
+    var lockedSource: BookSource? = nil
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @EnvironmentObject private var appSettings: AppSettings
@@ -13,22 +17,40 @@ struct MultiSourceSearchView: View {
     @StateObject private var vm = MultiSourceSearchViewModel()
 
     @State private var detail: SearchDetailTarget?
+    /// 锁定书源在使用过程中被停用：停止搜索并提示，不自动重新启用。
+    @State private var lockedSourceDisabled = false
 
     private var accent: Color { Color(hex: appSettings.appAccentHex) }
-    private var sources: [BookSource] { store.sources }
-    private var searchableSources: [BookSource] { MultiSourceSearchEngine.candidates(from: sources) }
+
+    /// 参与本轮搜索的书源范围：锁定时永远只有一个，且必须是「当前仍启用」的那一份。
+    private var activeSources: [BookSource] {
+        guard let lockedSource else { return store.sources }
+        return store.sources.filter { $0.id == lockedSource.id && $0.enabled }
+    }
+
+    private var searchableSources: [BookSource] { MultiSourceSearchEngine.candidates(from: activeSources) }
+
+    private var isLocked: Bool { lockedSource != nil }
+    private var lockedSourceLive: BookSource? { lockedSource.flatMap { locked in activeSources.first } }
 
     var body: some View {
         NavigationStack {
             List {
-                if sources.isEmpty {
+                if isLocked {
+                    lockedBanner
+                }
+                if let lockedSource, lockedSourceLive == nil {
+                    emptySection(icon: "antenna.radiowaves.left.and.right.slash",
+                                 title: "书源已停用",
+                                 message: "《\(lockedSource.name)》已被停用或删除，无法搜索。请返回书源管理重新启用。")
+                } else if !isLocked, store.sources.isEmpty {
                     emptySection(icon: "books.vertical",
                                  title: "还没有书源",
                                  message: "请先在「设置 - 书源管理」导入阅读 3.0 书源，再回来搜索。")
                 } else if searchableSources.isEmpty {
                     emptySection(icon: "magnifyingglass",
                                  title: "没有可搜索的书源",
-                                 message: "已导入 \(sources.count) 个书源，但都没有配置搜索地址或搜索规则。请先启用具备搜索能力的书源。")
+                                 message: "已导入 \(store.sources.count) 个书源，但都没有配置搜索地址或搜索规则。请先启用具备搜索能力的书源。")
                 } else {
                     statusSection
                     resultsSection
@@ -36,7 +58,7 @@ struct MultiSourceSearchView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("搜索")
+            .navigationTitle(isLocked ? "单源搜索" : "搜索")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $vm.keyword,
                         placement: .navigationBarDrawer(displayMode: .always),
@@ -59,7 +81,8 @@ struct MultiSourceSearchView: View {
                         } label: {
                             Image(systemName: "magnifyingglass")
                         }
-                        .disabled(vm.keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(vm.keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                  || searchableSources.isEmpty)
                     }
                 }
             }
@@ -67,9 +90,40 @@ struct MultiSourceSearchView: View {
                 RemoteBookDetailView(book: target.book, source: target.source)
                     .environmentObject(appSettings)
             }
+            .onChange(of: store.sources) { _, _ in
+                guard let lockedSource else { return }
+                if store.source(id: lockedSource.id)?.enabled != true {
+                    vm.cancel()
+                    lockedSourceDisabled = true
+                }
+            }
             .onDisappear { vm.cancel() }
         }
         .tint(accent)
+    }
+
+    /// 锁定书源时明确写出书名源，避免用户以为还在做多源搜索。
+    @ViewBuilder
+    private var lockedBanner: some View {
+        if let lockedSource {
+            Section {
+                HStack(spacing: 9) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("仅搜索书源：\(lockedSource.name)")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                        Text(lockedSourceLive == nil ? "该书源当前不可用" : "不会请求其他书源")
+                            .font(.system(size: 11))
+                            .foregroundStyle(lockedSourceLive == nil ? Color.orange : Color.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 2)
+            }
+        }
     }
 
     // MARK: - 状态
@@ -80,11 +134,15 @@ struct MultiSourceSearchView: View {
         case .idle:
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("将同时搜索 \(searchableSources.count) 个已启用书源")
+                    Text(isLocked
+                         ? "只搜索《\(lockedSource?.name ?? "")》"
+                         : "将同时搜索 \(searchableSources.count) 个已启用书源")
                         .font(.system(size: 13, weight: .medium))
-                    Text("输入书名或作者后按键盘上的「搜索」。结果会标注来源书源，同名书不会合并。")
+                    Text(lockedSourceDisabled
+                         ? "当前书源已停用，搜索已停止。返回后重新启用再试。"
+                         : "输入书名或作者后按键盘上的「搜索」。结果会标注来源书源，同名书不会合并。")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(lockedSourceDisabled ? Color.orange : Color.secondary)
                 }
                 .padding(.vertical, 6)
             }
@@ -267,7 +325,7 @@ struct MultiSourceSearchView: View {
     private func startSearch() {
         let keyword = vm.keyword
         guard !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        vm.search(sources: sources)
+        vm.search(sources: activeSources)
     }
 
     private func open(_ hit: RemoteSearchHit) {

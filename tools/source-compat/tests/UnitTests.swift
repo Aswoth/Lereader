@@ -2323,6 +2323,242 @@ struct UnitTests {
         check("逆序只需保留一个",
               "\(RemoteCatalogDiff.longestIncreasingSubsequence([2, 1, 0]).count)", "1")
 
+        // 16. 发现页：已启用书源过滤、关键词搜索、置顶排序（M18-E）
+        print("发现页（M18-E）")
+
+        func discoverSource(_ name: String, url: String, group: String = "",
+                            comment: String = "", enabled: Bool = true,
+                            type: Int = 0) -> BookSource {
+            BookSource(id: UUID(), name: name, group: group, sourceURL: url, type: type,
+                       enabled: enabled, enabledExplore: true, exploreURL: "",
+                       searchURL: "https://demo.example/search?q={{key}}", header: "",
+                       comment: comment, weight: 0, lastUpdateTime: 0,
+                       importedAt: Date(), collectionName: nil,
+                       rawJSON: Data("{}".utf8))
+        }
+
+        let srcAlpha = discoverSource("速读谷子", url: "https://alpha.example", group: "精品")
+        let srcBeta = discoverSource("松鹤阅读", url: "https://beta.example", group: "综合", comment: "稳定")
+        let srcGamma = discoverSource("书旗小说", url: "https://gamma.example", group: "精品")
+        let srcOff = discoverSource("已停用源", url: "https://off.example", enabled: false)
+        let srcAudio = discoverSource("听书源", url: "https://audio.example", type: 1)
+        let allSources = [srcAlpha, srcBeta, srcGamma, srcOff, srcAudio]
+
+        let visibleAll = DiscoverSourceCatalog.visibleSources(all: allSources, query: "", pinnedKeys: [])
+        check("只显示已启用文本书源", "\(visibleAll.count)", "3")
+        check("禁用书源不可见", "\(visibleAll.contains { $0.sourceURL == srcOff.sourceURL })", "false")
+        check("非文本书源不可见", "\(visibleAll.contains { $0.sourceURL == srcAudio.sourceURL })", "false")
+        check("保持书源原有顺序",
+              visibleAll.map(\.name).joined(separator: "|"), "速读谷子|松鹤阅读|书旗小说")
+
+        check("按名称搜索",
+              DiscoverSourceCatalog.visibleSources(all: allSources, query: "速读", pinnedKeys: []).map(\.name).joined(separator: "|"),
+              "速读谷子")
+        check("按分组搜索",
+              DiscoverSourceCatalog.visibleSources(all: allSources, query: "精品", pinnedKeys: []).map(\.name).joined(separator: "|"),
+              "速读谷子|书旗小说")
+        check("按备注搜索",
+              DiscoverSourceCatalog.visibleSources(all: allSources, query: "稳定", pinnedKeys: []).map(\.name).joined(separator: "|"),
+              "松鹤阅读")
+        let alphaHits = DiscoverSourceCatalog.visibleSources(
+            all: [discoverSource("Alpha Read", url: "https://x.example")],
+            query: "alpha", pinnedKeys: []).count
+        check("搜索忽略大小写", "\(alphaHits)", "1")
+        let trimmedHits = DiscoverSourceCatalog.visibleSources(
+            all: allSources, query: "  速读  ", pinnedKeys: []).count
+        check("搜索忽略首尾空格", "\(trimmedHits)", "1")
+        let disabledHits = DiscoverSourceCatalog.visibleSources(
+            all: allSources, query: "已停用", pinnedKeys: []).count
+        check("搜索不会搜出禁用书源", "\(disabledHits)", "0")
+        let noHits = DiscoverSourceCatalog.visibleSources(
+            all: allSources, query: "不存在的书源", pinnedKeys: []).count
+        check("没有匹配时为空", "\(noHits)", "0")
+        let clearedHits = DiscoverSourceCatalog.visibleSources(
+            all: allSources, query: "   ", pinnedKeys: []).count
+        check("清空搜索恢复全部", "\(clearedHits)", "3")
+
+        // 置顶：顺序来自置顶记录，未置顶保持原序
+        let pinAlpha = srcAlpha.dedupeKey
+        let pinGamma = srcGamma.dedupeKey
+        let pinnedOnce = DiscoverSourceCatalog.visibleSources(all: allSources, query: "",
+                                                              pinnedKeys: [pinGamma])
+        check("置顶书源排最前", pinnedOnce.map(\.name).joined(separator: "|"),
+              "书旗小说|速读谷子|松鹤阅读")
+        let pinnedTwice = DiscoverSourceCatalog.visibleSources(all: allSources, query: "",
+                                                               pinnedKeys: [pinGamma, pinAlpha])
+        check("多个置顶保持置顶顺序", pinnedTwice.map(\.name).joined(separator: "|"),
+              "书旗小说|速读谷子|松鹤阅读")
+
+        var pins: [String] = []
+        pins = DiscoverPinnedSources.toggled(pinAlpha, in: pins)
+        pins = DiscoverPinnedSources.toggled(pinGamma, in: pins)
+        check("置顶记录保持用户顺序", pins.joined(separator: ","), "\(pinAlpha),\(pinGamma)")
+        pins = DiscoverPinnedSources.toggled(pinAlpha, in: pins)
+        check("再次置顶即取消", pins.joined(separator: ","), pinGamma)
+        check("取消置顶后回到自然顺序",
+              DiscoverSourceCatalog.visibleSources(all: allSources, query: "", pinnedKeys: pins)
+                .map(\.name).joined(separator: "|"),
+              "书旗小说|速读谷子|松鹤阅读")
+        check("置顶键不重复",
+              "\(DiscoverPinnedSources.toggled(pinGamma, in: [pinGamma]).filter { $0 == pinGamma }.count)", "0")
+
+        // 禁用：记录保留、不参与排序；重新启用恢复位置
+        let disabledAlpha = discoverSource("速读谷子", url: "https://alpha.example", enabled: false)
+        let withDisabled = [disabledAlpha, srcBeta, srcGamma]
+        check("置顶书源被禁用后隐藏",
+              DiscoverSourceCatalog.visibleSources(all: withDisabled, query: "", pinnedKeys: [pinAlpha])
+                .map(\.name).joined(separator: "|"),
+              "松鹤阅读|书旗小说")
+        check("禁用不删除置顶记录",
+              DiscoverSourceCatalog.cleanedPinnedKeys([pinAlpha, pinGamma], allSources: withDisabled)
+                .joined(separator: ","),
+              "\(pinAlpha),\(pinGamma)")
+        check("重新启用后恢复置顶位置",
+              DiscoverSourceCatalog.visibleSources(all: allSources, query: "", pinnedKeys: [pinAlpha, pinGamma])
+                .map(\.name).joined(separator: "|"),
+              "速读谷子|书旗小说|松鹤阅读")
+        check("删除书源后清理置顶记录",
+              DiscoverSourceCatalog.cleanedPinnedKeys([pinAlpha, pinGamma], allSources: [srcBeta])
+                .joined(separator: ","), "")
+        check("同名但地址不同的书源各自独立",
+              "\(srcAlpha.dedupeKey != discoverSource("速读谷子", url: "https://alpha2.example").dedupeKey)", "true")
+
+        // 置顶偏好落盘
+        let pinSuite = "M18E-Tests-\(UUID().uuidString)"
+        if let pinDefaults = UserDefaults(suiteName: pinSuite) {
+            DiscoverPinnedSources.save([pinAlpha, pinGamma], to: pinDefaults)
+            check("置顶写入 UserDefaults",
+                  DiscoverPinnedSources.load(from: pinDefaults).joined(separator: ","),
+                  "\(pinAlpha),\(pinGamma)")
+            UserDefaults().removePersistentDomain(forName: pinSuite)
+        }
+
+        // 17. 单书源分类页状态：分类隔离、竞态、禁用即停
+        actor CallLog {
+            private var categoriesCalls = 0
+            private var booksCalls: [String] = []
+            func noteCategories() { categoriesCalls += 1 }
+            func noteBooks(_ name: String) { booksCalls.append(name) }
+            var books: [String] { booksCalls }
+            var categoryCount: Int { categoriesCalls }
+        }
+
+        func browseCategories() -> [BookSourceCategory] {
+            [BookSourceCategory(name: "玄幻", url: "https://demo.example/1"),
+             BookSourceCategory(name: "都市", url: "https://demo.example/2")]
+        }
+
+        let browseLog = CallLog()
+        let browseVM = await MainActor.run {
+            SourceBrowseViewModel(source: srcAlpha,
+                                  defaults: UserDefaults(suiteName: "M18E-browse-\(UUID().uuidString)")!,
+                                  categoriesLoader: { _ in
+                                      await browseLog.noteCategories()
+                                      return browseCategories()
+                                  },
+                                  booksLoader: { category, _, _, _ in
+                                      await browseLog.noteBooks(category.name)
+                                      // 都市故意慢，用来制造「旧请求晚到」的竞态
+                                      if category.name == "都市" {
+                                          try await Task.sleep(nanoseconds: 300_000_000)
+                                      }
+                                      return [RemoteBook(sourceID: srcAlpha.id, name: "书-\(category.name)",
+                                                         author: "作者", kind: "", intro: "",
+                                                         coverURL: "", bookURL: "https://demo.example/b/\(category.name)",
+                                                         lastChapter: "")]
+                                  })
+        }
+        await browseVM.start()
+        let firstCategory = await browseVM.selectedCategory?.name ?? "nil"
+        check("默认选中第一个可请求分类", firstCategory, "玄幻")
+        let firstBooks = await browseVM.books.map(\.name).joined(separator: ",")
+        check("默认分类加载书籍", firstBooks, "书-玄幻")
+
+        // 竞态：先切到慢分类（都市），80ms 后再切回快分类（玄幻），
+        // 慢请求晚到必须被丢弃，最终不能停在旧分类的书上。
+        let slowSwitch = Task { await browseVM.select(BookSourceCategory(name: "都市", url: "https://demo.example/2")) }
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        await browseVM.select(BookSourceCategory(name: "玄幻", url: "https://demo.example/1"))
+        let fastBooks = await browseVM.books.map(\.name).joined(separator: ",")
+        check("快分类立即显示", fastBooks, "书-玄幻")
+        _ = await slowSwitch.value
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let raceBooks = await browseVM.books.map(\.name).joined(separator: ",")
+        check("旧分类结果不覆盖新分类", raceBooks, "书-玄幻")
+        let raceCategory = await browseVM.selectedCategory?.name ?? "nil"
+        check("竞态后选中分类正确", raceCategory, "玄幻")
+        let callList = await browseLog.books
+        check("每次分类切换都会重新请求", "\(callList.count)", "3")
+
+        // 禁用：停止请求、清空数据
+        await MainActor.run { browseVM.markSourceUnavailable() }
+        let unavailable = await MainActor.run { browseVM.isUnavailable }
+        check("书源禁用后进入不可用状态", "\(unavailable)", "true")
+        await browseVM.select(BookSourceCategory(name: "都市", url: "https://demo.example/2"))
+        let afterDisableCalls = await browseLog.books.count
+        check("禁用后不再发请求", "\(afterDisableCalls)", "3")
+        let clearedBooks = await browseVM.books.count
+        check("禁用后清空书籍", "\(clearedBooks)", "0")
+
+        // 记住上次分类
+        let browseSuite = "M18E-restore-\(UUID().uuidString)"
+        let restoreDefaults = UserDefaults(suiteName: browseSuite)!
+        restoreDefaults.set("都市", forKey: "discover.category.\(srcAlpha.dedupeKey)")
+        let restoreVM = await MainActor.run {
+            SourceBrowseViewModel(source: srcAlpha, defaults: restoreDefaults,
+                                  categoriesLoader: { _ in browseCategories() },
+                                  booksLoader: { category, _, _, _ in
+                                      [RemoteBook(sourceID: srcAlpha.id, name: "书-\(category.name)",
+                                                  author: "", kind: "", intro: "", coverURL: "",
+                                                  bookURL: "https://demo.example/b/\(category.name)",
+                                                  lastChapter: "")]
+                                  })
+        }
+        await restoreVM.start()
+        let restoredCategory = await restoreVM.selectedCategory?.name ?? "nil"
+        check("返回同一书源恢复上次分类", restoredCategory, "都市")
+        UserDefaults().removePersistentDomain(forName: browseSuite)
+
+        // 分类为空：不请求书籍
+        let emptyLog = CallLog()
+        let emptyCategoriesVM = await MainActor.run {
+            SourceBrowseViewModel(source: srcBeta,
+                                  defaults: UserDefaults(suiteName: "M18E-empty-\(UUID().uuidString)")!,
+                                  categoriesLoader: { _ in [] },
+                                  booksLoader: { category, _, _, _ in
+                                      await emptyLog.noteBooks(category.name)
+                                      return []
+                                  })
+        }
+        await emptyCategoriesVM.start()
+        let emptyCategories = await emptyCategoriesVM.categories.count
+        let emptyCalls = await emptyLog.books.count
+        check("没有分类时不请求书籍", "\(emptyCategories)-\(emptyCalls)", "0-0")
+
+        // 分类加载失败：给出失败标记，重试后恢复
+        let flakyLog = CallLog()
+        let flakyVM = await MainActor.run {
+            SourceBrowseViewModel(source: srcGamma,
+                                  defaults: UserDefaults(suiteName: "M18E-flaky-\(UUID().uuidString)")!,
+                                  categoriesLoader: { _ in browseCategories() },
+                                  booksLoader: { category, _, _, _ in
+                                      await flakyLog.noteBooks(category.name)
+                                      if await flakyLog.books.count == 1 {
+                                          throw BookSourceServiceError.ruleFailed("第一次失败")
+                                      }
+                                      return [RemoteBook(sourceID: srcGamma.id, name: "重试成功",
+                                                         author: "", kind: "", intro: "", coverURL: "",
+                                                         bookURL: "https://demo.example/retry",
+                                                         lastChapter: "")]
+                                  })
+        }
+        await flakyVM.start()
+        let failedMessage = await flakyVM.errorMessage ?? ""
+        checkContains("加载失败保留错误信息", failedMessage, "第一次失败")
+        await flakyVM.reload()
+        let retried = await flakyVM.books.map(\.name).joined(separator: ",")
+        check("重试后恢复内容", retried, "重试成功")
+
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)
     }
