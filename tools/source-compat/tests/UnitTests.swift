@@ -3040,6 +3040,97 @@ struct UnitTests {
         checkContains("汇总一行说明含总数", BookSourceBatchOperations.summaryLine(detectSummary), "共 4")
         checkContains("汇总一行说明含未检完", BookSourceBatchOperations.summaryLine(detectSummary, unfinished: 1), "未检完 1")
 
+        // MARK: 替换净化引擎（TextPurifierEngine）
+
+        func rule(_ find: String,
+                  _ replacement: String,
+                  matchType: ReplacementMatchType = .plainText,
+                  name: String = "测试规则") -> ReplacementRulePayload {
+            ReplacementRulePayload(id: UUID(),
+                                   name: name,
+                                   findText: find,
+                                   replacementText: replacement,
+                                   matchType: matchType,
+                                   scope: .global,
+                                   bookID: nil,
+                                   orderIndex: 0,
+                                   updatedAt: Date())
+        }
+
+        // 《斗破苍穹》场景：段落以字面量 &emsp; 实体开头。
+        func doupoChapter(paragraphs: Int) -> String {
+            var lines = ["第一章 陨落的天才"]
+            for i in 0..<paragraphs {
+                lines.append("&emsp;&emsp;萧炎看着面前的一切，面色渐渐凝重。第\(i)段，斗气大陆风起云涌。")
+            }
+            return lines.joined(separator: "\n")
+        }
+
+        // 1) &emsp;&emsp; 删除规则
+        let emspOutcome = TextPurifierEngine(rules: [rule("&emsp;&emsp;", "")]).apply(to: doupoChapter(paragraphs: 55))
+        check("emsp规则不再卡死：匹配数", "\(emspOutcome.matchCount)", "55")
+        check("emsp规则不再卡死：实体清除", "\((emspOutcome.text as NSString).range(of: "&emsp;").location == NSNotFound)", "true")
+        checkContains("emsp规则：正文保留", emspOutcome.text, "陨落的天才")
+
+        // 2) 单个 &emsp; 与 3) 连续多个 &emsp;
+        let purSingle = TextPurifierEngine(rules: [rule("&emsp;", "　")]).apply(to: "&emsp;正文")
+        check("单个emsp替换", purSingle.text, "　正文")
+        let purMany = TextPurifierEngine(rules: [rule("&emsp;", "")]).apply(to: String(repeating: "&emsp;", count: 500) + "正文")
+        check("连续500个emsp清除", "\(purMany.text.hasSuffix("正文") && !purMany.text.contains("&emsp;"))", "true")
+
+        // 4) 普通中文文本不受影响
+        let untouched = TextPurifierEngine(rules: [rule("&emsp;&emsp;", "")]).apply(to: "这一段没有任何实体标记的中文正文。")
+        check("普通中文原样保留", untouched.text, "这一段没有任何实体标记的中文正文。")
+        check("普通中文匹配数为0", "\(untouched.matchCount)", "0")
+
+        // 6) 空替换规则自动跳过
+        let emptyRule = TextPurifierEngine(rules: [rule("", "x"), rule("&emsp;", "")]).apply(to: "&emsp;正文")
+        check("空规则被跳过", emptyRule.text, "正文")
+
+        // 7) 无效正则安全处理：正文原样，带错误提示
+        let badRegex = TextPurifierEngine(rules: [rule("a(b", "x", matchType: .regularExpression)]).apply(to: "原始正文")
+        check("无效正则正文原样", badRegex.text, "原始正文")
+        checkContains("无效正则有错误提示", badRegex.errorMessage ?? "", "正则语法错误")
+
+        // 8) 多条替换规则按顺序执行
+        let multi = TextPurifierEngine(rules: [rule("甲", "乙"), rule("乙", "丙")]).apply(to: "甲丁")
+        check("多条规则顺序执行", multi.text, "丙丁")
+
+        // 9) 互相冲突 / 自引用的替换规则不无限循环
+        //    a→ab（替换结果包含查找内容）、ab→a、x→xx 三种组合都必须终止。
+        let grow = TextPurifierEngine(rules: [rule("a", "ab")]).apply(to: "aaaa")
+        check("自增长规则终止", "\(grow.text)", "abababab")
+        let shrink = TextPurifierEngine(rules: [rule("ab", "a")]).apply(to: "aabb")
+        check("自缩短规则终止", "\(shrink.text.count > 0)", "true")
+        let selfRef = TextPurifierEngine(rules: [rule("x", "xx")]).apply(to: String(repeating: "x", count: 5000))
+        check("自引用规则受上限保护", "\(selfRef.errorMessage == nil)", "true")
+
+        // 正则路径：空匹配模式不循环，替换模板生效
+        let emptyMatch = TextPurifierEngine(rules: [rule("a*", "[\\(0)]", matchType: .regularExpression)]).apply(to: "abc")
+        check("正则空匹配安全", emptyMatch.text, "[(0)][(0)]b[(0)]c[(0)]")
+        let literalRegex = TextPurifierEngine(rules: [rule("&emsp;&emsp;", "", matchType: .regularExpression)]).apply(to: "&emsp;&emsp;正文")
+        check("正则emsp字面量", literalRegex.text, "正文")
+
+        // 10) 性能：1万 / 5万 / 10万 / 20万字符，&emsp;&emsp; 删除规则。
+        //     单遍线性实现下应远低于 1 秒；超时/匹配上限保护兜底。
+        for size in [10_000, 50_000, 100_000, 200_000] {
+            let paragraphCount = size / 50
+            let big = doupoChapter(paragraphs: paragraphCount)
+            let t0 = Date()
+            let outcome = TextPurifierEngine(rules: [rule("&emsp;&emsp;", "")]).apply(to: big)
+            let ms = Date().timeIntervalSince(t0) * 1000
+            check("净化性能 \(size) 字符",
+                  "\(outcome.matchCount > 0 && ms < 1000)",
+                  "true")
+            print("      ↳ \(size) 字符，\(outcome.matchCount) 处替换，耗时 \(String(format: "%.1f", ms))ms")
+        }
+
+        // 净化失败保留原文：正则路径超时返回原始正文（用超长文本触发正则长度上限）
+        let overLimit = TextPurifierEngine(rules: [rule("&emsp;&emsp;", "", matchType: .regularExpression)])
+            .apply(to: String(repeating: "&emsp;萧炎", count: 40_000))
+        checkContains("超长文本正则跳过并保留原文", overLimit.errorMessage ?? "", "文本过长")
+        check("超长文本未净化但保留", "\(overLimit.text.contains("萧炎"))", "true")
+
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)
     }

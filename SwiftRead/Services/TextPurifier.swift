@@ -14,7 +14,13 @@ struct PurificationOutcome {
 
 /// 文本净化引擎：按顺序执行已启用的替换规则。
 /// 只处理传入的“正文文本节点”，不接触 HTML 标签与属性。
-struct TextPurifierEngine {
+///
+/// 线程与性能约定：
+/// - 引擎本身是纯函数、可安全跨线程使用（规则编译一次，正则只读复用）；
+///   调用方负责把它放到后台线程执行，不允许在主线程处理大段正文。
+/// - 所有规则路径都受时间预算与匹配次数上限保护，超时返回原始正文，
+///   绝不返回空内容覆盖原文。
+struct TextPurifierEngine: @unchecked Sendable {
     private struct CompiledRule {
         let payload: ReplacementRulePayload
         let regex: NSRegularExpression?
@@ -23,11 +29,11 @@ struct TextPurifierEngine {
     private let rules: [CompiledRule]
     private let compileError: String?
 
-    /// 单个文本节点长度上限。超过后跳过正则规则，避免极端文本拖慢主线程。
+    /// 单个文本节点长度上限。超过后跳过正则规则，避免极端文本拖慢后台线程。
     private static let maxRegexTextLength = 200_000
     /// 危险表达式在较长文本上直接跳过，避免灾难性回溯。
     private static let riskyRegexTextLimit = 8_000
-    /// 单条规则的软超时（秒）。
+    /// 单条规则的软超时（秒）。普通文本与正则路径共用。
     private static let ruleTimeBudget: TimeInterval = 1.5
     /// 单条规则最大匹配次数。
     private static let maxMatches = 20_000
@@ -36,6 +42,8 @@ struct TextPurifierEngine {
         var compiled: [CompiledRule] = []
         var firstError: String?
         for payload in rules {
+            // 空规则（查找为空）直接跳过，不做任何处理。
+            guard !payload.findText.isEmpty else { continue }
             switch payload.matchType {
             case .plainText:
                 compiled.append(CompiledRule(payload: payload, regex: nil))
@@ -71,7 +79,8 @@ struct TextPurifierEngine {
             case .plainText:
                 result = Self.replacePlain(in: output,
                                            find: rule.payload.findText,
-                                           replacement: rule.payload.replacementText)
+                                           replacement: rule.payload.replacementText,
+                                           ruleName: rule.payload.name)
             case .regularExpression:
                 guard let regex = rule.regex else { continue }
                 result = Self.replaceRegex(in: output,
@@ -90,26 +99,60 @@ struct TextPurifierEngine {
 
     // MARK: - 普通文本
 
+    /// 普通文本替换：单遍扫描，线性复杂度。
+    ///
+    /// 之前实现是「原地 NSMutableString 反复 range(of:) + replaceCharacters」：
+    /// 每次替换都要搬移剩余全文，整体 O(文本长 × 匹配数)，大文本上会把执行线程
+    /// 卡住几十秒。这里改为一次性拼装结果：
+    /// - 匹配之间的原文按序追加；
+    /// - 命中处追加替换文本后，搜索位置直接跳到「原匹配的末尾」——替换生成的内容
+    ///   永远不会被再次扫描，从结构上杜绝「替换结果又命中自身」的无限循环；
+    /// - 受时间预算与匹配次数上限保护，超时返回原始正文。
     private static func replacePlain(in text: String,
                                      find: String,
-                                     replacement: String) -> (String, Int, String?) {
+                                     replacement: String,
+                                     ruleName: String) -> (String, Int, String?) {
         guard !find.isEmpty else { return (text, 0, nil) }
-        let source = NSMutableString(string: text)
-        var searchRange = NSRange(location: 0, length: source.length)
-        var count = 0
-        let replacementLength = (replacement as NSString).length
+        let nsText = text as NSString
+        let length = nsText.length
+        guard length > 0 else { return (text, 0, nil) }
+        let findLength = (find as NSString).length
+        let deadline = Date().addingTimeInterval(ruleTimeBudget)
 
-        while searchRange.length > 0 {
-            let found = source.range(of: find, options: [], range: searchRange)
+        var output = ""
+        output.reserveCapacity(text.utf8.count)
+        var cursor = 0
+        var searchStart = 0
+        var count = 0
+        var timedOut = false
+
+        while searchStart <= length {
+            let searchRange = NSRange(location: searchStart, length: length - searchStart)
+            let found = nsText.range(of: find, options: [], range: searchRange)
             if found.location == NSNotFound { break }
-            source.replaceCharacters(in: found, with: replacement)
+            if found.location > cursor {
+                output += nsText.substring(with: NSRange(location: cursor,
+                                                         length: found.location - cursor))
+            }
+            output += replacement
             count += 1
+            cursor = found.location + findLength
+            searchStart = cursor
             if count >= maxMatches { break }
-            let next = found.location + replacementLength
-            guard next <= source.length else { break }
-            searchRange = NSRange(location: next, length: source.length - next)
+            if Date() > deadline {
+                timedOut = true
+                break
+            }
         }
-        return (source as String, count, nil)
+
+        if timedOut {
+            return (text, 0, "「\(ruleName)」执行超时，已跳过该规则")
+        }
+        if cursor < length {
+            output += nsText.substring(with: NSRange(location: cursor,
+                                                     length: length - cursor))
+        }
+        return (output, count, nil)
     }
 
     // MARK: - 正则
@@ -118,7 +161,8 @@ struct TextPurifierEngine {
                                      regex: NSRegularExpression,
                                      replacement: String,
                                      ruleName: String) -> (String, Int, String?) {
-        let length = (text as NSString).length
+        let nsText = text as NSString
+        let length = nsText.length
         guard length > 0 else { return (text, 0, nil) }
         if length > maxRegexTextLength {
             return (text, 0, "「\(ruleName)」文本过长，已跳过正则处理")
@@ -142,7 +186,8 @@ struct TextPurifierEngine {
             guard matchRange.location != NSNotFound else { break }
 
             if matchRange.location > cursor {
-                output += (text as NSString).substring(with: NSRange(location: cursor, length: matchRange.location - cursor))
+                output += nsText.substring(with: NSRange(location: cursor,
+                                                         length: matchRange.location - cursor))
             }
             let replacementText = regex.replacementString(for: match,
                                                           in: text,
@@ -168,7 +213,8 @@ struct TextPurifierEngine {
             return (text, 0, "「\(ruleName)」执行超时，已跳过该规则")
         }
         if cursor < length {
-            output += (text as NSString).substring(with: NSRange(location: cursor, length: length - cursor))
+            output += nsText.substring(with: NSRange(location: cursor,
+                                                     length: length - cursor))
         }
         return (output, count, nil)
     }

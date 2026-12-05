@@ -13,7 +13,7 @@ final class TXTDocument: BookDocument {
     private let index: TXTIndex
     private let data: Data
     private var contentCache: [String: ChapterContent] = [:]
-    private var textPurifier: ((String) -> String)?
+    private var textPurifier: (@Sendable (String) -> String)?
     /// 章节目录索引，命中后直接取记录，避免每次线性查找。
     private lazy var recordLookup: [Int: TXTChapterRecord] = {
         var map: [Int: TXTChapterRecord] = [:]
@@ -93,8 +93,9 @@ final class TXTDocument: BookDocument {
             .replacingOccurrences(of: "\r", with: "\n")
         if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
         // 净化在切分段落前执行，支持跨行规则；仅处理正文纯文本。
+        // 后台线程执行，避免大文本净化阻塞主线程。
         if let textPurifier {
-            text = textPurifier(text)
+            text = await Task.detached(priority: .userInitiated) { textPurifier(text) }.value
         }
 
         var lines = text.components(separatedBy: "\n")

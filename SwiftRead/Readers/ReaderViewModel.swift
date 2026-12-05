@@ -110,7 +110,12 @@ final class ReaderViewModel: ObservableObject {
         self.settings = ReadingSettings()
         self.initialChapter = startChapter
         self.initialOffset = startOffset
-        self.purificationEnabled = UserDefaults.standard.object(forKey: Self.purificationEnabledKey) as? Bool ?? true
+        // 替换净化默认关闭。三个状态必须区分：
+        // - 配置不存在（新安装 / 旧版本从未动过开关）→ 关闭；
+        // - 用户主动关闭（false）→ 关闭；
+        // - 用户主动开启（true）→ 开启。
+        // 只有 object(forKey:) 非 nil 才视为用户显式选择过，不能把缺失当启用。
+        self.purificationEnabled = UserDefaults.standard.object(forKey: Self.purificationEnabledKey) as? Bool ?? false
     }
 
     static let purificationEnabledKey = "swiftread.purification.enabled"

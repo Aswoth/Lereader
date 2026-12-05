@@ -15,7 +15,7 @@ final class RemoteBookDocument: BookDocument {
     private let link: RemoteBookLink
     private let remoteChapters: [RemoteChapter]
     private let cache: RemoteChapterCache
-    private var textPurifier: ((String) -> String)?
+    private var textPurifier: (@Sendable (String) -> String)?
     /// 已构建的章节内容（含标题开关两个版本），只保留最近若干章。
     private var contentCache: [String: ChapterContent] = [:]
 
@@ -88,7 +88,15 @@ final class RemoteBookDocument: BookDocument {
 
         let remote = remoteChapters[chapterIndex]
         let raw = try await cache.text(for: remote, link: link)
-        let filtered = textPurifier?(raw) ?? raw
+        // 净化在后台线程执行：规则引擎的耗时随正文规模与规则数量线性增长，
+        // 绝不能阻塞主线程（content(of:) 本身在 MainActor 上）。
+        // 传入的是磁盘缓存里的原始正文；净化结果不回写缓存，保证关掉净化后能还原。
+        let filtered: String
+        if let textPurifier {
+            filtered = await Task.detached(priority: .userInitiated) { textPurifier(raw) }.value
+        } else {
+            filtered = raw
+        }
         let text = RemoteChapterMapper.normalize(filtered)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw RemoteReadError.emptyChapter

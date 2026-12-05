@@ -33,7 +33,7 @@ final class EPUBDocument: BookDocument {
     private var imageCache: [String: UIImage] = [:]
     /// 全屏查看用的高清图缓存，条目很少，关闭查看器时清空。
     private var fullScreenImageCache: [String: UIImage] = [:]
-    private var textPurifier: ((String) -> String)?
+    private var textPurifier: (@Sendable (String) -> String)?
 
     func setTextPurifier(_ purifier: ((String) -> String)?) {
         textPurifier = purifier

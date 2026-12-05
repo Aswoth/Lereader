@@ -19,7 +19,8 @@ protocol BookDocument: AnyObject {
     func location(forHref href: String) -> (chapterIndex: Int, characterOffset: Int)?
     /// 设置正文净化转换器。传入 nil 表示恢复原始正文。
     /// 实现方需清空已解析章节缓存，保证从原始内容重新应用规则。
-    func setTextPurifier(_ purifier: ((String) -> String)?)
+    /// 闭包要求 @Sendable：实现方会把它派发到后台线程执行，不在主线程做大量文本处理。
+    func setTextPurifier(_ purifier: (@Sendable (String) -> String)?)
     /// 章节的稳定标识（远程书籍用；本地书可为 nil）。
     /// 目录刷新后章节索引可能变化，恢复阅读位置要靠它。
     func stableKey(forChapter index: Int) -> String?
@@ -35,7 +36,7 @@ extension BookDocument {
     var summary: String? { nil }
     var catalogTitles: [String] { chapters.map(\.title) }
     func location(forHref href: String) -> (chapterIndex: Int, characterOffset: Int)? { nil }
-    func setTextPurifier(_ purifier: ((String) -> String)?) {}
+    func setTextPurifier(_ purifier: (@Sendable (String) -> String)?) {}
     func stableKey(forChapter index: Int) -> String? { nil }
     func chapterIndex(forStableKey key: String) -> Int? { nil }
     func image(forResolvedKey key: String, maxPixelSize: Int) async -> UIImage? { nil }
