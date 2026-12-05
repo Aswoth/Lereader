@@ -223,7 +223,8 @@ struct ReaderContainerView: View {
                 Color.clear
                 VStack(spacing: 14) {
                     ProgressView().tint(vm.theme.secondaryColor)
-                    Text("正在排版《\(book.title)》")
+                    // 文档还没就绪（远程书在取目录）是「加载」；文档就绪后排版才是「排版」。
+                    Text(vm.document == nil ? "正在加载《\(book.title)》" : "正在排版《\(book.title)》")
                         .font(.system(size: 13))
                         .foregroundStyle(vm.theme.secondaryColor)
                 }
