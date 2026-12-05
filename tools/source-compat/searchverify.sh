@@ -12,7 +12,8 @@ cp "$ROOT/SwiftRead/Models/Chapter.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Models/RemoteBookLink.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Services/Remote/RemoteChapterCache.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Services/Remote/RemoteSearchService.swift" "$WORK/"
-cp "$ROOT/SwiftRead/Services/BookSource/"{LegadoCompat,XPathEngine,JsoupBridge,BookSourceVariableStore,BookSourceRuntime,ContentQuality,HTMLEngine,LegadoRuleEngine,LegadoJavaScriptEngine,BookSourceNetwork,BookSourceService,BookSourceMaintenance}.swift "$WORK/"
+cp "$ROOT/SwiftRead/Services/BookSource/"{LegadoCompat,XPathEngine,JsoupBridge,BookSourceVariableStore,BookSourceRuntime,ContentQuality,HTMLEngine,LegadoRuleEngine,LegadoJavaScriptEngine,LegadoJavaRuntime,BookSourceNetwork,BookSourceService,BookSourceMaintenance}.swift "$WORK/"
+cp "$ROOT/SwiftRead/Services/HTMLEntity.swift" "$WORK/"
 cp "$ROOT/tools/source-compat/SearchVerify.swift" "$WORK/"
 
 swiftc -O -o "$WORK/searchverify" "$WORK"/*.swift

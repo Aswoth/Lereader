@@ -17,7 +17,8 @@ cp "$ROOT/SwiftRead/Services/Remote/RemoteSourceSwitch.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Services/Remote/RemoteCatalogSnapshot.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Services/Remote/RemoteCatalogDiff.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Services/Remote/RemoteCatalogRefresh.swift" "$WORK/"
-cp "$ROOT/SwiftRead/Services/BookSource/"{LegadoCompat,XPathEngine,JsoupBridge,BookSourceVariableStore,BookSourceRuntime,ContentQuality,HTMLEngine,LegadoRuleEngine,LegadoJavaScriptEngine,BookSourceNetwork,BookSourceService,BookSourceMaintenance}.swift "$WORK/"
+cp "$ROOT/SwiftRead/Services/BookSource/"{LegadoCompat,XPathEngine,JsoupBridge,BookSourceVariableStore,BookSourceRuntime,ContentQuality,HTMLEngine,LegadoRuleEngine,LegadoJavaScriptEngine,LegadoJavaRuntime,BookSourceNetwork,BookSourceService,BookSourceMaintenance}.swift "$WORK/"
+cp "$ROOT/SwiftRead/Services/HTMLEntity.swift" "$WORK/"
 cp "$ROOT/tools/source-compat/CatalogVerify.swift" "$WORK/"
 
 swiftc -O -o "$WORK/catalogverify" "$WORK"/*.swift

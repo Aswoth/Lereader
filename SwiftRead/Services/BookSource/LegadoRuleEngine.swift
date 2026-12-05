@@ -38,6 +38,25 @@ enum LegadoRuleEngine {
                        item: Any? = nil) -> [String] {
         var trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        // `@get:{key}`：整规则为变量取值（Legado 通用语法，优质粉鲍等短剧集书源使用）。
+        if let getKey = BookSourceService.getRuleKey(trimmed) {
+            let scope = context.source.sourceURL
+            let stored = BookSourceVariableStore.shared.variable(getKey, for: scope) ?? ""
+            return stored.isEmpty ? [] : [stored]
+        }
+        // `@put:{key:value}` 后缀：剥离后求值主规则，并把 value 存入变量。
+        // value 是对同一文档的独立求值，可立即执行（与主规则求值顺序无关）。
+        if let parsed = BookSourceService.splitPutRule(trimmed) {
+            let scope = context.source.sourceURL
+            let value: String
+            if let putRule = parsed.put.rule {
+                value = values(putRule, in: document, context: context).first ?? ""
+            } else {
+                value = parsed.put.literal ?? ""
+            }
+            BookSourceVariableStore.shared.setVariable(value, key: parsed.put.key, for: scope)
+            trimmed = parsed.main
+        }
         // 阅读 3.0 的 `{{...}}` 模板：先展开再按普通规则处理。
         if let expanded = expandTemplates(trimmed, item: item, document: document, context: context) {
             trimmed = expanded
@@ -120,6 +139,26 @@ enum LegadoRuleEngine {
                        context: LegadoRuleContext) -> [String] {
         var trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        // `@get:{key}` / `@put:{key:value}`：Legado 变量语法（详见 document 版说明）。
+        // @get 取不到时回退当前书名——短剧集书源的 t 会被列表逐项覆盖。
+        if let getKey = BookSourceService.getRuleKey(trimmed) {
+            let scope = context.source.sourceURL
+            let stored = BookSourceVariableStore.shared.variable(getKey, for: scope) ?? ""
+            if !stored.isEmpty { return [stored] }
+            let fallback = context.book["name"] ?? ""
+            return fallback.isEmpty ? [] : [fallback]
+        }
+        if let parsed = BookSourceService.splitPutRule(trimmed) {
+            let scope = context.source.sourceURL
+            let value: String
+            if let putRule = parsed.put.rule {
+                value = values(putRule, in: nodes, context: context).first ?? ""
+            } else {
+                value = parsed.put.literal ?? ""
+            }
+            BookSourceVariableStore.shared.setVariable(value, key: parsed.put.key, for: scope)
+            trimmed = parsed.main
+        }
         if let expanded = expandTemplates(trimmed, item: nil, document: nil, context: context) {
             trimmed = expanded
         }
@@ -374,6 +413,14 @@ enum LegadoRuleEngine {
         return nil
     }
 
+    /// `<js>...</js>` 后尾随的规则段（如 `<js>...</js>ul li a` 的 `ul li a`）。
+    /// 仅 `<js>` 包裹形式存在尾随段；`@js:` 无。返回 nil 表示无尾随段。
+    static func jsRemainder(_ rule: String) -> String? {
+        guard rule.hasPrefix("<js>"), let range = rule.range(of: "</js>") else { return nil }
+        let rest = String(rule[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return rest.isEmpty ? nil : rest
+    }
+
     static func splitRegex(_ rule: String) -> (String, String?, String?) {
         let parts = rule.components(separatedBy: "##")
         if parts.count >= 2 {
@@ -402,6 +449,10 @@ enum LegadoRuleEngine {
         guard let data = text.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
             return []
+        }
+        // 递归下降 `$..field`：简易 token 解析不支持，交给完整 JSONPath 实现。
+        if path.contains("..") {
+            return LegadoJSONPath.stringValues(path, in: root)
         }
         var current: [Any] = [root]
         var body = path

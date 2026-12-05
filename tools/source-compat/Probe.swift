@@ -28,6 +28,18 @@ struct Probe {
         }
     }
 
+    /// 输出 JS 执行日志（异常与 console），每次调用后清空。
+    static func printLogs() async {
+        await MainActor.run {
+            let entries = LegadoExecutionLog.shared.entries
+            if !entries.isEmpty {
+                print("  --- JS 日志 ---")
+                for e in entries.suffix(12) { print("  \(e)") }
+                LegadoExecutionLog.shared.clear()
+            }
+        }
+    }
+
     static func probe(_ source: BookSource, outDir: String) async {
         let service = BookSourceService.shared
         var books: [RemoteBook] = []
@@ -174,7 +186,9 @@ struct Probe {
         }
 
         // 6) 走一次真实 detail
+        await printLogs()
         if let detail = try? await service.detail(for: book, source: source) {
+            await printLogs()
             print("  service.detail → \(detail.chapters.count) 章")
         } else {
             print("  service.detail → 抛错")

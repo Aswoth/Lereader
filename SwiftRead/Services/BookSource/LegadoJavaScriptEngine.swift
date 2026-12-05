@@ -94,6 +94,7 @@ final class LegadoJavaScriptEngine {
             }
             self.installJavaBridge(in: js, source: context.source)
             self.installPolyfills(in: js)
+            LegadoJavaRuntime.install(in: js, source: context.source)
             JsoupBridge.install(in: js)
             self.installScriptLibrary(in: js, source: context.source)
 
@@ -163,6 +164,7 @@ final class LegadoJavaScriptEngine {
             js.setObject(console, forKeyedSubscript: "console" as NSString)
             self.installJavaBridge(in: js, source: source)
             self.installPolyfills(in: js)
+            LegadoJavaRuntime.install(in: js, source: source)
             js.setObject("1", forKeyedSubscript: "page" as NSString)
             JsoupBridge.install(in: js)
             if let source { self.installScriptLibrary(in: js, source: source) }
@@ -332,6 +334,11 @@ final class LegadoJavaScriptEngine {
             let getName: @convention(block) () -> String = { source.name }
             sourceObject?.setObject(source.sourceURL, forKeyedSubscript: "bookSourceUrl" as NSString)
             sourceObject?.setObject(source.name, forKeyedSubscript: "bookSourceName" as NSString)
+            // 阅读 3.0 的 source 是完整书源对象：jsLib 常读 bookSourceComment（乐读把
+            // 搜索 URL 构造代码放在备注里 eval）、bookSourceGroup、key 等字段。
+            sourceObject?.setObject(source.comment, forKeyedSubscript: "bookSourceComment" as NSString)
+            sourceObject?.setObject(source.group, forKeyedSubscript: "bookSourceGroup" as NSString)
+            sourceObject?.setObject(source.sourceURL, forKeyedSubscript: "key" as NSString)
             sourceObject?.setObject(getKey, forKeyedSubscript: "getKey" as NSString)
             sourceObject?.setObject(getName, forKeyedSubscript: "getName" as NSString)
             js.setObject(sourceObject, forKeyedSubscript: "source" as NSString)

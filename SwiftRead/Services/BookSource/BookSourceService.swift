@@ -218,13 +218,22 @@ final class BookSourceService {
         guard let spec = prepareRequest(category.url, source: source, page: page) else {
             throw BookSourceServiceError.ruleFailed("分类地址为空")
         }
-        let response = try await fetchPage(url: spec.url,
+        let response: BookSourceResponse
+        do {
+            response = try await fetchPage(url: spec.url,
                                            method: spec.method,
                                            body: spec.body,
                                            charset: spec.charset,
                                            extraHeaders: spec.headers,
                                            source: source,
                                            referer: source.sourceURL)
+        } catch BookSourceNetworkError.emptyResponse {
+            // bookList 为 JS 时列表由脚本自行请求（七猫 qmList 等写法），页面空响应不阻断。
+            guard LegadoRuleEngine.jsBody(bookListRule) != nil else { throw BookSourceNetworkError.emptyResponse }
+            response = BookSourceResponse(data: Data(), text: "",
+                                          finalURL: URL(string: spec.url) ?? (URL(string: source.sourceURL) ?? URL(fileURLWithPath: "/")),
+                                          statusCode: 200)
+        }
         let books = try parseBooks(response: response, rule: ruleExplore, source: source)
         guard !books.isEmpty else { throw BookSourceServiceError.emptyResult }
         listCache[cacheKey] = (Date(), books)
@@ -461,21 +470,108 @@ final class BookSourceService {
         return value.isEmpty ? fallback : value
     }
 
+    /// 解析 `@put:{key:value}` 后缀：返回（剥离后缀的主规则, 待存变量）。
+    /// value 以 `@` 开头 → `rule` 分支按选择器再求值；否则为字面量。
+    /// 解析不出有效结构时返回 nil（主规则保持原样）。
+    static func splitPutRule(_ rule: String) -> (main: String,
+                                                  put: (key: String, rule: String?, literal: String?))? {
+        guard let putRange = rule.range(of: "@put:{") else { return nil }
+        let bodyStart = putRange.upperBound
+        guard let close = rule[bodyStart...].lastIndex(of: "}") else { return nil }
+        let body = String(rule[bodyStart..<close])
+        let parts = body.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2, !parts[0].isEmpty else { return nil }
+        let inner = parts[1]
+        let put: (key: String, rule: String?, literal: String?)
+        if inner.hasPrefix("@") {
+            put = (parts[0], String(inner.dropFirst()), nil)
+        } else {
+            put = (parts[0], nil, inner)
+        }
+        return (String(rule[..<putRange.lowerBound]), put)
+    }
+
+    /// `@get:{key}` 整规则：返回变量名；非该形态返回 nil。
+    static func getRuleKey(_ rule: String) -> String? {
+        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("@get:{"), let close = trimmed.firstIndex(of: "}") else { return nil }
+        let key = String(trimmed[trimmed.index(trimmed.startIndex, offsetBy: 6)..<close])
+        return key.isEmpty ? nil : key
+    }
+
+    /// Legado 单花括号模板：`{$.bookId}` → item 上的 JSONPath 取值。
+    /// 任一占位符取不到时返回 nil（保持原规则，交给后续分支兜底）。
+    static func expandSingleBrace(_ rule: String, item: Any) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: "\\{([^{}]+)\\}") else { return nil }
+        let range = NSRange(location: 0, length: (rule as NSString).length)
+        let matches = regex.matches(in: rule, range: range)
+        guard !matches.isEmpty else { return nil }
+        var result = rule
+        for match in matches.reversed() {
+            guard match.numberOfRanges > 1,
+                  let innerRange = Range(match.range(at: 1), in: rule) else { continue }
+            let inner = String(rule[innerRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard inner.hasPrefix("$") else { continue }
+            let value = LegadoJSONPath.stringValues(inner, in: item).first ?? ""
+            guard !value.isEmpty else { return nil }
+            if let fullRange = Range(match.range(at: 0), in: result) {
+                result.replaceSubrange(fullRange, with: value)
+            }
+        }
+        return result == rule ? nil : result
+    }
+
     private func ruleValue(_ rule: String,
                            json: Any?,
                            document: HTMLDocument,
                            context: LegadoRuleContext) -> String {
         let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
-        let (path, regex, replacement) = LegadoRuleEngine.splitRegex(trimmed)
-        if path.hasPrefix("$"), let json {
-            var value = LegadoJSONPath.stringValues(path, in: json).first ?? ""
-            if let regex, !regex.isEmpty {
-                value = LegadoRuleEngine.applyRegex(value, pattern: regex, replacement: replacement)
-            }
-            return value.trimmingCharacters(in: .whitespacesAndNewlines)
+        // `@get:{key}`：整规则为变量取值（Legado 通用语法，优质粉鲍等短剧集书源使用）。
+        if let getKey = Self.getRuleKey(trimmed) {
+            let scope = context.source.sourceURL
+            return BookSourceVariableStore.shared.variable(getKey, for: scope) ?? ""
         }
-        return LegadoRuleEngine.value(trimmed, in: document, context: context)
+        // `@put:{key:value}` 后缀：主规则照常求值，同时把 value 存入变量。
+        // value 以 `@` 开头时表示按选择器规则再求值（如 `@@h3.-1@text`）。
+        var working = trimmed
+        var pendingPut: (key: String, rule: String?, literal: String?)? = nil
+        if let parsed = Self.splitPutRule(trimmed) {
+            pendingPut = parsed.put
+            working = parsed.main
+        }
+        let (path, regex, replacement) = LegadoRuleEngine.splitRegex(working)
+        func finish(_ value: String) -> String {
+            var result = value
+            if let regex, !regex.isEmpty {
+                result = LegadoRuleEngine.applyRegex(result, pattern: regex, replacement: replacement)
+            }
+            return result.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func storePutIfPending() {
+            guard let put = pendingPut else { return }
+            let scope = context.source.sourceURL
+            let value: String
+            if let putRule = put.rule {
+                value = LegadoRuleEngine.value(putRule, in: document, context: context)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                value = put.literal ?? ""
+            }
+            BookSourceVariableStore.shared.setVariable(value, key: put.key, for: scope)
+        }
+        defer { storePutIfPending() }
+        if path.hasPrefix("$"), let json {
+            return finish(LegadoJSONPath.stringValues(Self.normalizedJSONPath(path), in: json).first ?? "")
+        }
+        let htmlValue = LegadoRuleEngine.value(working, in: document, context: context)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !htmlValue.isEmpty { return htmlValue }
+        // HTML 分支取空后回退 JSON 裸字段（`author`/`intro` 等 APP 接口书源写法）。
+        if let json {
+            let bare = finish(LegadoJSONPath.stringValues("$." + Self.normalizedJSONPath(path), in: json).first ?? "")
+            if !bare.isEmpty { return bare }
+        }
+        return htmlValue
     }
 
     /// 执行 `ruleBookInfo.init`：JS 返回 JSON 文本，或 JSONPath 指向响应里的子对象。
@@ -641,10 +737,31 @@ final class BookSourceService {
                                         book: ["name": book.name, "author": book.author,
                                                "bookUrl": book.bookURL, "origin": book.bookURL])
 
-        // 1) JSON 目录：`$.rows` / `$.data.chapterList[*]`，逐项映射章节名与地址。
-        if listRule.hasPrefix("$") {
-            guard let json else { return ([], .parseFailed) }
-            let values = LegadoJSONPath.values(listRule, in: json)
+        // 0) `<js>...</js>` 后接 JSONPath（七猫等 APP 接口书源的组合写法）：
+        //    先执行 JS（副作用可写书源变量，返回值即响应文本），再把剩余路径
+        //    作用于 JS 返回的 JSON 文本。
+        var effectiveListRule = listRule
+        var effectiveJSON = json
+        if let jsRange = listRule.range(of: "</js>") {
+            let jsPart = String(listRule[..<jsRange.upperBound])
+            let remainder = String(listRule[jsRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let js = LegadoRuleEngine.jsBody(jsPart), !remainder.isEmpty,
+               Self.normalizedJSONPath(remainder).hasPrefix("$") || Self.looksJSONPath(remainder) {
+                let input = LegadoJSONPath.stringify(json) ?? document.root.outerHTML
+                let output = LegadoJavaScriptEngine.shared.evaluate(js, result: input, context: context).first ?? ""
+                if let parsed = Self.jsonValue(from: output) {
+                    effectiveJSON = parsed
+                    effectiveListRule = remainder
+                }
+            }
+        }
+
+        // 1) JSON 目录：`$.rows` / `$.data.chapterList[*]` / 相对路径 `data.chapter_lists` / `result.xxx`。
+        let normalizedListRule = Self.normalizedJSONPath(effectiveListRule)
+        if normalizedListRule.hasPrefix("$") || Self.looksJSONPath(normalizedListRule) {
+            guard let jsonRoot = effectiveJSON else { return ([], .parseFailed) }
+            let path = normalizedListRule.hasPrefix("$") ? normalizedListRule : "$." + normalizedListRule
+            let values = LegadoJSONPath.values(path, in: jsonRoot)
             let items = values.flatMap { value -> [Any] in
                 if let array = value as? [Any] { return array }
                 return [value]
@@ -653,7 +770,8 @@ final class BookSourceService {
             var chapters: [RemoteChapter] = []
             for item in items {
                 if let chapter = makeChapter(fromJSON: item, nameRule: nameRule, urlRule: urlRule,
-                                             context: context, base: base) {
+                                             context: context, base: base,
+                                             fallbackURL: book.bookURL) {
                     chapters.append(chapter)
                 }
             }
@@ -662,7 +780,9 @@ final class BookSourceService {
 
         var nodes = document.selectMerged(listRule)
         // 2) 目录用 JS 生成时，脚本可能返回 HTML 片段数组，也可能返回结构化对象数组。
+        //    `<js>...</js>selector` 形式的尾随选择器需作用于 JS 输出的 HTML（全本小说等写法）。
         if nodes.isEmpty, let js = LegadoRuleEngine.jsBody(listRule) {
+            let remainder = LegadoRuleEngine.jsRemainder(listRule)
             let fragments = LegadoJavaScriptEngine.shared
                 .evaluate(js, result: document.root.outerHTML, context: context)
                 .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -684,7 +804,14 @@ final class BookSourceService {
                         }
                     }
                 } else {
-                    fragmentNodes.append(HTMLDocument.parse(fragment).root)
+                    let parsed = HTMLDocument.parse(fragment)
+                    // 尾随选择器命中时用它取节点；否则退回片段根节点（旧语义）。
+                    let selected = (remainder.flatMap { parsed.selectMerged($0) }) ?? []
+                    if selected.isEmpty {
+                        fragmentNodes.append(parsed.root)
+                    } else {
+                        fragmentNodes.append(contentsOf: selected)
+                    }
                 }
             }
             if !objectChapters.isEmpty { return (objectChapters, nil) }
@@ -707,15 +834,19 @@ final class BookSourceService {
 
     /// JSON 目录项 → 章节模型；地址是请求模板时一并保存请求描述。
     func makeChapter(fromJSON item: Any,
-                             nameRule: String,
-                             urlRule: String,
-                             context: LegadoRuleContext,
-                             base: URL) -> RemoteChapter? {
+                     nameRule: String,
+                     urlRule: String,
+                     context: LegadoRuleContext,
+                     base: URL,
+                     fallbackURL: String = "") -> RemoteChapter? {
         let name = jsonFieldValue(nameRule, item: item, context: context)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return nil }
-        let rawURL = jsonFieldValue(urlRule, item: item, context: context)
+        var rawURL = jsonFieldValue(urlRule, item: item, context: context)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        // 单页型书源（优质粉鲍等短剧集）：列表只有占位项、无 chapterUrl 规则，
+        // 章节地址回退到书页本身。
+        if rawURL.isEmpty { rawURL = fallbackURL }
         guard !rawURL.isEmpty else { return nil }
         var spec = LegadoRequestSpec.parse(rawURL)
         if let absolute = URL(string: spec.url, relativeTo: base)?.absoluteString {
@@ -873,7 +1004,14 @@ final class BookSourceService {
                                     context: LegadoRuleContext) -> String {
         // 正文规则常常命中多个段落（`.content p@html`），阅读 3.0 会把整组结果拼成一段；
         // 只取第一条会让 118 段的章节只剩一句，长度与质量检测都会误判。
-        let values = LegadoRuleEngine.values(rule, in: document, context: context, item: json)
+        // `$` 开头的正文规则（含 `$..field` 递归下降）直接在响应 JSON 上求值，
+        // 简易 token 解析不支持 `..`，必须走完整 JSONPath 实现。
+        let values: [String]
+        if rule.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("$"), let json {
+            values = LegadoJSONPath.stringValues(rule, in: json)
+        } else {
+            values = LegadoRuleEngine.values(rule, in: document, context: context, item: json)
+        }
         guard !values.isEmpty else { return "" }
         let raw = values.joined(separator: "\n")
         // 规则返回 HTML（`@html` / `@all`）时按块级标签转换段落，纯文本直接归一化。
@@ -896,6 +1034,30 @@ final class BookSourceService {
 
     // MARK: - 通用：列表解析
 
+    /// `result` / `result.xxx`（Legado 的 JSON 对象属性链写法，追光阅读等书源使用）
+    /// 归一化为标准 JSONPath：`result` → `$.result`、`result.a.b` → `$.result.a.b`；
+    /// 其余规则原样返回。
+    static func normalizedJSONPath(_ rule: String) -> String {
+        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "result" { return "$.result" }
+        if trimmed.hasPrefix("result.") { return "$." + trimmed }
+        return trimmed
+    }
+
+    /// 响应为 JSON 时，`data.books`、`rows`、`list[0].items` 这类不带 `$` 的
+    /// 相对路径按 JSONPath 处理；含 CSS/XPath/JS 特征的规则不算。
+    static func looksJSONPath(_ rule: String) -> Bool {
+        let trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("$") else { return false }
+        if trimmed.contains("@") || trimmed.contains(":") || trimmed.contains(" ")
+            || trimmed.contains(">") || trimmed.contains("##") {
+            return false
+        }
+        let cssPrefixes = ["class.", "tag.", "id.", "text.", "children.", "textNodes", "#", "."]
+        if cssPrefixes.contains(where: { trimmed.hasPrefix($0) }) { return false }
+        return trimmed.contains(".") || trimmed.contains("[")
+    }
+
     /// 列表解析主流程：一次处理 HTML 选择器 / JSONPath / JS 三类 `bookList`。
     private func parseBooks(response: BookSourceResponse,
                             rule: [String: String],
@@ -906,11 +1068,18 @@ final class BookSourceService {
         let context = LegadoRuleContext(source: source, baseURL: response.finalURL)
         let trimmedText = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // 1) JSON 列表：`$.data.list[*]`
-        if bookListRule.hasPrefix("$"),
+        // 1) JSON 列表：`$.data.list[*]`；响应为 JSON 时 `data.books` 这类
+        //    不带 `$` 的相对路径也走 JSON 分支（七猫等 APP 接口书源的写法）。
+        let jsonListRule = Self.normalizedJSONPath(bookListRule)
+        if jsonListRule.hasPrefix("$") || Self.looksJSONPath(jsonListRule),
            let data = trimmedText.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
-            let items = LegadoJSONPath.values(bookListRule, in: json)
+            let path = jsonListRule.hasPrefix("$") ? jsonListRule : "$." + jsonListRule
+            // `$.data.books` 命中的是整个数组：展开成逐项对象再建书（与目录解析一致）。
+            let items = LegadoJSONPath.values(path, in: json).flatMap { value -> [Any] in
+                if let array = value as? [Any] { return array }
+                return [value]
+            }
             let books = items.compactMap { item -> RemoteBook? in
                 makeBook(fromJSON: item, rule: rule, context: context, source: source,
                          base: response.finalURL)
@@ -918,8 +1087,9 @@ final class BookSourceService {
             if !books.isEmpty { return books }
         }
 
-        // 2) JS 列表：`@js:` 返回 HTML 片段数组或对象数组
+        // 2) JS 列表：`@js:` 返回 HTML 片段数组或对象数组；`<js>...</js>selector` 尾随选择器作用于输出 HTML
         if let js = LegadoRuleEngine.jsBody(bookListRule) {
+            let remainder = LegadoRuleEngine.jsRemainder(bookListRule)
             let html = LegadoJavaScriptEngine.shared
                 .evaluate(js, result: response.text, context: context)
             let fragments = html.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -938,10 +1108,14 @@ final class BookSourceService {
             // 否则当作 HTML 片段列表
             var books: [RemoteBook] = []
             for fragment in fragments {
-                let node = HTMLDocument.parse(fragment).root
-                if let book = makeBook(fromNode: node, rule: rule, context: context,
-                                       source: source, base: response.finalURL) {
-                    books.append(book)
+                let parsed = HTMLDocument.parse(fragment)
+                let selected = (remainder.flatMap { parsed.selectMerged($0) }) ?? []
+                let targets = selected.isEmpty ? [parsed.root] : selected
+                for node in targets {
+                    if let book = makeBook(fromNode: node, rule: rule, context: context,
+                                           source: source, base: response.finalURL) {
+                        books.append(book)
+                    }
                 }
             }
             return books
@@ -1009,6 +1183,14 @@ final class BookSourceService {
     /// JSON 书籍对象上的字段求值：兼容 `$.name`、`name` 与 `@js:` 三种写法。
     private func jsonFieldValue(_ rule: String, item: Any, context: LegadoRuleContext) -> String {
         var trimmed = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        // `@get:{key}`：整规则为变量取值（优质粉鲍等短剧集书源的章节名写法）。
+        // 列表逐项求值会互相覆盖变量；取不到时回退当前书名（短剧集的 t 即书名）。
+        if let getKey = Self.getRuleKey(trimmed) {
+            let scope = context.source.sourceURL
+            let stored = BookSourceVariableStore.shared.variable(getKey, for: scope) ?? ""
+            if !stored.isEmpty { return stored }
+            return context.book["name"] ?? ""
+        }
         if let expanded = LegadoRuleEngine.expandTemplates(trimmed, item: item, document: nil, context: context) {
             // 模板展开后已经是具体地址（bookUrl 常见写法）就直接返回，
             // 不能再当成 JSONPath 重新求值一次，否则会得到空串。
@@ -1017,6 +1199,16 @@ final class BookSourceService {
                 return concrete
             }
             trimmed = expanded
+        }
+        // Legado 单花括号模板：`{$.bookId}` → item 上的 JSONPath 取值
+        // （追光阅读等 APP 接口书源的 bookUrl 写法；`{{...}}` 已由上面处理）。
+        if trimmed.contains("{"), !trimmed.contains("{{"),
+           let expanded = Self.expandSingleBrace(trimmed, item: item) {
+            let concrete = expanded.trimmingCharacters(in: .whitespacesAndNewlines)
+            if concrete.contains("://") || concrete.hasPrefix("/") {
+                return concrete
+            }
+            trimmed = concrete
         }
         let (body, regex, replacement) = LegadoRuleEngine.splitRegex(trimmed)
         var result = ""

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import CryptoKit
 
 
 
@@ -3536,6 +3537,204 @@ struct UnitTests {
         check("HTMLEngine 委托：单遍", unescape(HTMLDocument.decodeEntities("&amp;emsp;")), "&emsp;")
         check("EPUB Tokenizer 委托", unescape(HTMLTokenizer.decodeEntities("&emsp;&ensp;缩进")), "⟦全角⟧⟦半宽⟧缩进")
         check("BookSummaryText 委托", unescape(HTMLTextExtractor.decodeEntities(in: "&emsp;简介")), "⟦全角⟧简介")
+
+        // MARK: Java 运行时垫片（LegadoJavaRuntime）
+        print("\nJava 运行时垫片")
+        func js(_ code: String) -> String {
+            let context = LegadoRuleContext(source: BookSource.placeholder,
+                                            baseURL: URL(string: "https://jr.example/"))
+            return LegadoJavaScriptEngine.shared.evaluate(code, result: "", context: context).first ?? ""
+        }
+        func jsBytes(_ code: String) -> [Int] {
+            let raw = js("JSON.stringify(\(code))")
+            guard let data = raw.data(using: .utf8),
+                  let array = (try? JSONSerialization.jsonObject(with: data)) as? [Int] else { return [] }
+            return array
+        }
+        func md5hex(_ text: String) -> String {
+            let digest = Insecure.MD5.hash(data: Data(text.utf8))
+            return digest.map { String(format: "%02x", $0) }.joined()
+        }
+        func hex(_ bytes: [Int]) -> String {
+            bytes.map { String(format: "%02x", $0 & 0xFF) }.joined()
+        }
+        // MessageDigest：MD5 已知向量 + update 累积 + 无 Packages 前缀写法。
+        check("MD5 向量",
+              hex(jsBytes("Packages.java.security.MessageDigest.getInstance('MD5').digest(new Packages.java.lang.String('abc').getBytes('UTF-8'))")),
+              md5hex("abc"))
+        check("MD5 无 Packages 前缀",
+              hex(jsBytes("java.security.MessageDigest.getInstance('MD5').digest(new java.lang.String('abc').getBytes('UTF-8'))")),
+              md5hex("abc"))
+        check("SHA-256 update 累积",
+              js("var md=Packages.java.security.MessageDigest.getInstance('SHA-256');md.update(new Packages.java.lang.String('ab').getBytes('UTF-8'));md.update([99]);md.digest().map(function(x){return ('0'+(x&255).toString(16)).slice(-2);}).join('')"),
+              hex(SHA256.hash(data: Data("abc".utf8)).map { Int($0) }))
+        // java.lang.String：字节数组 ↔ 字符串往返（含 ISO-8859-1）。
+        check("String 往返 UTF-8",
+              js("String(new Packages.java.lang.String(new Packages.java.lang.String('斗破苍穹').getBytes('UTF-8'), 'UTF-8'))"),
+              "斗破苍穹")
+        check("String Latin1 往返",
+              js("var b=new Packages.java.lang.String('ab\\u00ff').getBytes('ISO-8859-1');''+b.length+','+b[2]"),
+              "3,255")
+        check("String Latin1 解码",
+              js("String(new Packages.java.lang.String([104,105,255], 'ISO-8859-1')).charCodeAt(2)"),
+              "255")
+        // java.util.Base64：RFC 4648 向量。
+        check("Base64 编码", js("Packages.java.util.Base64.getEncoder().encodeToString(new Packages.java.lang.String('foobar').getBytes('UTF-8'))"), "Zm9vYmFy")
+        check("Base64 解码", js("String(new Packages.java.lang.String(Packages.java.util.Base64.getDecoder().decode('Zm9vYmFy'), 'UTF-8'))"), "foobar")
+        check("Base64 中文往返", js("String(new Packages.java.lang.String(Packages.java.util.Base64.getDecoder().decode(Packages.java.util.Base64.getEncoder().encodeToString(new Packages.java.lang.String('萧炎').getBytes('UTF-8'))), 'UTF-8'))"), "萧炎")
+        // b64encode 余数组回归：曾把 1/2 字节余数组的第 2/3 字符误编码为 '=' 丢数据。
+        // RFC 4648 全向量（android.util.Base64.encodeToString 内部即 JS b64encode）。
+        check("b64encode 1 字节余数组",
+              js("Packages.android.util.Base64.encodeToString(new Packages.java.lang.String('fooba').getBytes('UTF-8'), 0)"),
+              "Zm9vYmE=")
+        check("b64encode 2 字节余数组",
+              js("Packages.android.util.Base64.encodeToString(new Packages.java.lang.String('foob').getBytes('UTF-8'), 0)"),
+              "Zm9vYg==")
+        check("b64encode 整组",
+              js("Packages.android.util.Base64.encodeToString(new Packages.java.lang.String('foobar').getBytes('UTF-8'), 0)"),
+              "Zm9vYmFy")
+        // javax.crypto AES：FIPS-197 ECB 向量 + CBC 往返。
+        // FIPS-197 C.1：key 000102…0f，明文 001122…ff → 69c4e0d86a7b0430d8cdb78070b4c55a（PKCS7 补整块）。
+        check("AES-ECB FIPS-197 向量",
+              js("var c=Packages.javax.crypto.Cipher.getInstance('AES/ECB/PKCS5Padding');c.init(Packages.javax.crypto.Cipher.ENCRYPT_MODE,new Packages.javax.crypto.spec.SecretKeySpec([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],'AES'));c.doFinal([0x00,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xaa,0xbb,0xcc,0xdd,0xee,0xff]).slice(0,16).map(function(x){return ('0'+(x&255).toString(16)).slice(-2);}).join('')"),
+              "69c4e0d86a7b0430d8cdb78070b4c55a")
+        check("AES-CBC 往返",
+              js("var k=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16];var iv=[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9];var e=Packages.javax.crypto.Cipher.getInstance('AES/CBC/PKCS5Padding');e.init(Packages.javax.crypto.Cipher.ENCRYPT_MODE,new Packages.javax.crypto.spec.SecretKeySpec(k,'AES'),new Packages.javax.crypto.spec.IvParameterSpec(iv));var d=Packages.javax.crypto.Cipher.getInstance('AES/CBC/PKCS5Padding');d.init(Packages.javax.crypto.Cipher.DECRYPT_MODE,new Packages.javax.crypto.spec.SecretKeySpec(k,'AES'),new Packages.javax.crypto.spec.IvParameterSpec(iv));var pt='斗破苍穹测试';var out=String(new Packages.java.lang.String(d.doFinal(e.doFinal(new Packages.java.lang.String(pt).getBytes('UTF-8'))),'UTF-8'));out===pt+''"),
+              "true")
+        // BigInteger：进制 / modPow / signum+bytes / 随机构造。
+        check("BigInteger 十六进制", js("new Packages.java.math.BigInteger('1a',16).toString(10)"), "26")
+        check("BigInteger modPow", js("Packages.java.math.BigInteger.valueOf(2).modPow(new Packages.java.math.BigInteger('10',16), new Packages.java.math.BigInteger('f',16)).toString(10)"), "1")
+        check("BigInteger signum+bytes", js("new Packages.java.math.BigInteger(1,[255,254]).toString(16)"), "fffe")
+        check("BigInteger 中文进制", js("var P=new Packages.java.math.BigInteger('fffffffffffffffffffffffffffffffeffffffff',16);P.subtract(Packages.java.math.BigInteger.ONE).compareTo(Packages.java.math.BigInteger.ZERO)"), "1")
+        check("BigInteger 随机构造",
+              js("var pk=new Packages.java.math.BigInteger(256,new Packages.java.security.SecureRandom());pk.toString(16).length>0&&pk.compareTo(Packages.java.math.BigInteger.ZERO)>=0"),
+              "true")
+        // java.util.UUID / Arrays / SecureRandom。
+        check("UUID 格式",
+              js("var u=Packages.java.util.UUID.randomUUID();/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(u)"),
+              "true")
+        check("Arrays.copyOfRange", js("JSON.stringify(Packages.java.util.Arrays.copyOfRange([1,2,3,4,5],1,3))"), "[2,3]")
+        check("SecureRandom.generateSeed", js("new Packages.java.security.SecureRandom().generateSeed(16).length===16"), "true")
+        // java.net.URL + 流垫片（不联网，验证接口形态与错误兜底）。
+        check("URL Connection 接口",
+              js("var c=new Packages.java.net.URL('https://jr.example/x').openConnection();c.setRequestMethod('POST');c.setDoOutput(true);var o=c.getOutputStream();o.write([104,105],0,2);o.close();''+c.getResponseCode()"),
+              "-1")
+        // cookie / cache API 存在且可调用。
+        check("cookie API 存在",
+              js("typeof cookie.removeCookie==='function'&&typeof cookie.getKey==='function'&&typeof cookie.get==='function'"),
+              "true")
+        check("cache put/get 往返",
+              js("cache.put('jr_key','值123');cache.get('jr_key')"),
+              "值123")
+        check("cache 带过期可读",
+              js("cache.put('jr_exp','新值',1);cache.get('jr_exp')"),
+              "新值")
+        // java.encodeURI（URLEncoder 语义：空格 → +）。
+        check("java.encodeURI", js("java.encodeURI('斗破 苍穹(a)')"), "%E6%96%97%E7%A0%B4+%E8%8B%8D%E7%A9%B9%28a%29")
+        check("java.decodeURI", js("java.decodeURI('%E6%96%97%E7%A0%B4+%E8%8B%8D%E7%A9%B9')"), "斗破 苍穹")
+        // source 对象补齐字段（乐读把搜索代码放备注、笔趣全家桶用 source.key）。
+        check("source.key/bookSourceComment",
+              js("source.key!==undefined&&typeof source.bookSourceComment==='string'"),
+              "true")
+        // java.createSymmetricCrypto（点众阅读：AES/CBC/Pkcs7Padding）。
+        // 底层 FIPS-197 C.1 向量（字节语义，直接传字节数组）：key=000102…0f，
+        // 明文=001122…ff → 69c4e0d8 6a7b0430 d8cdb780 70b4c55a（ECB/NoPadding）。
+        check("__aes FIPS-197 ECB 向量",
+              js("""
+                 var out=java.__aes('AES/ECB/NoPadding',true,[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],null,[0,17,34,51,68,85,102,119,136,153,170,187,204,221,238,255]);
+                 var h='';for(var i=0;i<out.length;i++){var v=out[i]&255;h+=(v<16?'0':'')+v.toString(16);}h
+                 """),
+              "69c4e0d86a7b0430d8cdb78070b4c55a")
+        // RFC 4648 「foob」回归曾暴露 b64encode 对 2 字节余数组误编码为 '=' 丢数据；
+        // 该向量（openssl 对照）密文 32 字节 → 恰好覆盖 2 字节余数组。
+        check("createSymmetricCrypto CBC encryptBase64 向量",
+              js("""
+                 var c=java.createSymmetricCrypto('AES/CBC/Pkcs7Padding','0123456789abcdef','abcdef9876543210');
+                 c.encryptBase64('点众加密测试')
+                 """),
+              "HHUq1HSI11lTiKB7pKYqtipxcGczx95KmZ5jqydp6jw=")
+        check("createSymmetricCrypto CBC 往返",
+              js("""
+                 var c=java.createSymmetricCrypto('AES/CBC/Pkcs7Padding','0123456789abcdef','abcdef9876543210');
+                 var ct=c.encryptBase64('点众加密测试');
+                 c.decryptStr(ct)
+                 """),
+              "点众加密测试")
+        check("createSymmetricCrypto decryptStr Base64 密文",
+              js("""
+                 var c=java.createSymmetricCrypto('AES/CBC/Pkcs7Padding','0123456789abcdef','abcdef9876543210');
+                 var ct=c.encryptBase64('hello dianzhong');
+                 c.decryptStr(ct)
+                 """),
+              "hello dianzhong")
+        check("createSymmetricCrypto encryptHex/decryptStr 往返",
+              js("""
+                 var c=java.createSymmetricCrypto('AES/ECB/Pkcs7Padding','key1234567890abc');
+                 var h=c.encryptHex('x');
+                 var bs=[];for(var i=0;i<h.length;i+=2)bs.push(parseInt(h.substr(i,2),16));
+                 c.decryptStr(String.fromCharCode.apply(null,bs))
+                 """),
+              "x")
+        // 回归：charCodeAt 返回 double，push 构造的数组曾使 JSC 自动 [Int] 桥接
+        // Fatal crash（Unable to bridge NSNumber to Int）。改为 Any 手工转换后必须正常。
+        check("charCodeAt double 数组桥接不崩",
+              js("""
+                 var kb=[];var ks='key1234567890abc';
+                 for(var i=0;i<16;i++)kb.push(ks.charCodeAt(i));
+                 var out=java.__aes('AES/ECB/Pkcs7Padding',true,kb,null,[120]);
+                 out.length
+                 """),
+              "16")
+        // java.getElements（Legado 通用 API）：返回元素 outerHTML 数组。
+        check("java.getElements 返回 HTML 片段",
+              js("""
+                 var src='<div class="w"><ul><li>a</li><li>b</li></ul></div>';
+                 java.getElements('ul li').join('')
+                 """),
+              "<li>a</li><li>b</li>")
+        check("java.getElements 空页面返回空数组",
+              js("var src='';java.getElements('li').length"),
+              "0")
+        // `@put:{}` / `@get:{}` 变量语法解析（优质粉鲍等短剧集书源）。
+        check("splitPutRule 剥离后缀",
+              BookSourceService.splitPutRule("h3.-1@text@put:{t:@@h3.-1@text}")?.main ?? "",
+              "h3.-1@text")
+        check("splitPutRule 规则型 value",
+              BookSourceService.splitPutRule("h3@text@put:{t:@@h3.-1@text}")?.put.rule ?? "",
+              "@h3.-1@text")
+        check("splitPutRule 字面量 value",
+              BookSourceService.splitPutRule("a@href@put:{host:example.com}")?.put.literal ?? "",
+              "example.com")
+        check("splitPutRule 无后缀返回 nil",
+              String(describing: BookSourceService.splitPutRule("h3@text") == nil),
+              "true")
+        check("getRuleKey 提取变量名",
+              BookSourceService.getRuleKey("@get:{t}") ?? "",
+              "t")
+        // `result.` 前缀 JSON 路径归一化（追光阅读）。
+        check("normalizedJSONPath result 前缀",
+              BookSourceService.normalizedJSONPath("result.detailedBookInfo.bookChapterAllInfo"),
+              "$.result.detailedBookInfo.bookChapterAllInfo")
+        check("normalizedJSONPath 裸 result",
+              BookSourceService.normalizedJSONPath("result"),
+              "$.result")
+        check("normalizedJSONPath 普通规则原样",
+              BookSourceService.normalizedJSONPath("$.data.list"),
+              "$.data.list")
+
+        // `<js>...</js>尾随选择器`（全本小说等 14 条书源的列表写法）。
+        check("jsRemainder 提取尾随选择器",
+              LegadoRuleEngine.jsRemainder("<js>\nlist.join('')\n</js>ul li a") ?? "",
+              "ul li a")
+        check("jsRemainder 无尾随段返回 nil",
+              String(describing: LegadoRuleEngine.jsRemainder("<js>list.join('')</js>") == nil),
+              "true")
+        check("jsRemainder @js: 形式无尾随段",
+              String(describing: LegadoRuleEngine.jsRemainder("@js:[1]") == nil),
+              "true")
+        check("jsBody 不受 jsRemainder 影响",
+              LegadoRuleEngine.jsBody("<js>list.join('')</js>ul li a") ?? "",
+              "list.join('')")
 
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)

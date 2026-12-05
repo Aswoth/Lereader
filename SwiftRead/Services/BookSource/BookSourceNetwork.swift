@@ -48,9 +48,11 @@ final class BookSourceNetwork {
     }
 
     /// 书源请求。`charset` 来自书源规则里的编码声明（如 gb2312）。
+    /// `bodyData` 为原始字节请求体（java.net.URL 垫片的二进制 POST），优先于 `body`。
     func fetch(urlString: String,
                method: String = "GET",
                body: String? = nil,
+               bodyData: Data? = nil,
                headers: [String: String] = [:],
                charset: String? = nil,
                referer: String? = nil,
@@ -73,7 +75,13 @@ final class BookSourceNetwork {
         for (key, value) in merged {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        if let body, request.httpMethod == "POST" {
+        if let bodyData, request.httpMethod == "POST" {
+            // 二进制请求体（jsLib 的 java.net.URL 垫片）：原样发送，不做任何编码转换。
+            request.httpBody = bodyData
+            if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            }
+        } else if let body, request.httpMethod == "POST" {
             // 中文站点的搜索表单常要求 GBK 编码的请求体，用 UTF-8 提交会得到空结果。
             let encoding = Self.encoding(forName: charset)
             if encoding != .utf8 {
@@ -105,6 +113,7 @@ final class BookSourceNetwork {
                let cookies = Self.solveCookieChallenge(text, url: finalURL), !cookies.isEmpty {
                 Self.store(cookies: cookies, url: finalURL)
                 return try await fetch(urlString: urlString, method: method, body: body,
+                                       bodyData: bodyData,
                                        headers: headers, charset: charset, referer: referer,
                                        allowChallengeRetry: false)
             }
@@ -197,6 +206,7 @@ final class BookSourceNetwork {
     func fetchSyncResponse(urlString: String,
                            method: String = "GET",
                            body: String? = nil,
+                           bodyData: Data? = nil,
                            headers: [String: String] = [:],
                            charset: String? = nil,
                            referer: String? = nil) throws -> BookSourceResponse {
@@ -207,6 +217,7 @@ final class BookSourceNetwork {
                 let response = try await BookSourceNetwork.shared.fetch(urlString: urlString,
                                                                         method: method,
                                                                         body: body,
+                                                                        bodyData: bodyData,
                                                                         headers: headers,
                                                                         charset: charset,
                                                                         referer: referer)

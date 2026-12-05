@@ -98,7 +98,10 @@ struct Harness {
 
         var books: [RemoteBook] = []
         // 与 App 内一致：首个分类若是「全部 / 首页」（空 URL），返回 0 本时继续试后面的分类。
-        let candidates = categories.filter { !$0.url.isEmpty }.prefix(3)
+        // 自定义布局书源（七猫等）的频道头分类 URL 是书源根，属于占位——优先测真实地址。
+        let host = source.sourceURL
+        let preferred = categories.filter { !$0.url.isEmpty && $0.url != host }
+        let candidates = Array((preferred.isEmpty ? categories.filter { !$0.url.isEmpty } : preferred).prefix(3))
         if !candidates.isEmpty {
             var lastOutcome: Outcome<[RemoteBook]>?
             for category in candidates {
