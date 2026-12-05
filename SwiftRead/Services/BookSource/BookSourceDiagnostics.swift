@@ -1,78 +1,8 @@
 import Foundation
 import UIKit
 
-/// 书源兼容性检测结果中的单个测试项。
-struct DiagnosticStage: Codable, Identifiable {
-    enum Status: String, Codable {
-        case pass
-        case fail
-        case skip
-    }
-
-    var id: String { key }
-    let key: String
-    let title: String
-    var status: Status
-    var detail: String
-    var count: Int
-    var milliseconds: Int
-    /// 失败归因：engine / network / site / blocked / certificate / timeout / unsupported / auth
-    var reason: String? = nil
-    /// 正文质量分（仅正文项有值，0～100）
-    var quality: Int? = nil
-
-    var symbol: String {
-        switch status {
-        case .pass: return "checkmark.circle.fill"
-        case .fail: return "xmark.circle.fill"
-        case .skip: return "minus.circle"
-        }
-    }
-
-    var statusText: String {
-        switch status {
-        case .pass: return "成功"
-        case .fail: return reasonLabel ?? "失败"
-        case .skip: return "未配置"
-        }
-    }
-
-    /// 归因的中文说明，报告与界面都用它，避免把「站点 403」写成「引擎缺陷」。
-    var reasonLabel: String? {
-        switch reason {
-        case "engine": return "引擎问题"
-        case "network": return "网络错误"
-        case "site": return "站点异常"
-        case "blocked": return "站点拦截"
-        case "certificate": return "证书无效"
-        case "timeout": return "超时"
-        case "unsupported": return "能力未实现"
-        case "auth": return "需要登录"
-        default: return nil
-        }
-    }
-}
-
-/// 单个书源的八项检测报告。
-struct SourceDiagnosticReport: Codable, Identifiable {
-    var id: String { sourceID }
-    let sourceID: String
-    let name: String
-    let sourceURL: String
-    /// 分类来源：行文本 / JSON 数组 / JS 脚本 / 无
-    let exploreKind: String
-    let jsLibBytes: Int
-    var stages: [DiagnosticStage]
-
-    func stage(_ key: String) -> DiagnosticStage? {
-        stages.first { $0.key == key }
-    }
-
-    var passCount: Int { stages.filter { $0.status == .pass }.count }
-    var failCount: Int { stages.filter { $0.status == .fail }.count }
-    /// 八项里未配置的项不计入分母。
-    var scored: Int { stages.filter { $0.status != .skip }.count }
-}
+// 报告结构（DiagnosticStage / SourceDiagnosticReport）定义在
+// BookSourceDiagnosticReport.swift：它们被批量汇总与离线测试共用，不能依赖 UIKit。
 
 /// 书源兼容性检测器。
 ///
@@ -104,6 +34,14 @@ final class BookSourceDiagnostics: ObservableObject {
     @Published private(set) var total = 0
     @Published private(set) var reports: [SourceDiagnosticReport] = []
     @Published private(set) var currentName = ""
+    /// 用户主动取消标记。检测批次之间检查，已开始的批次会跑完当前一批。
+    @Published private(set) var isCancelled = false
+
+    /// 取消整轮检测。单个书源失败不会中断批次，这里是显式的用户取消。
+    func cancelRun() {
+        guard isRunning else { return }
+        isCancelled = true
+    }
 
     /// 单步超时。网络慢的站点不应拖垮整轮检测。
     nonisolated private static let stageTimeout: TimeInterval = 12
@@ -113,6 +51,7 @@ final class BookSourceDiagnostics: ObservableObject {
     func run(sources: [BookSource], keyword: String? = nil) async {
         guard !isRunning else { return }
         isRunning = true
+        isCancelled = false
         finished = 0
         reports = []
         total = sources.count
@@ -120,6 +59,7 @@ final class BookSourceDiagnostics: ObservableObject {
 
         var index = 0
         while index < sources.count {
+            if isCancelled { break }
             let slice = Array(sources[index..<min(index + sourceConcurrency, sources.count)])
             currentName = slice.map(\.name).joined(separator: "、")
 
@@ -151,6 +91,12 @@ final class BookSourceDiagnostics: ObservableObject {
         isRunning = false
         currentName = ""
         exportFiles()
+    }
+
+    /// 取消后未检测的书源没有报告，界面据此区分「已检完」与「被取消」。
+    var unfinishedCount: Int {
+        guard isCancelled || isRunning else { return 0 }
+        return max(total - reports.count, 0)
     }
 
     private func timeoutReport(for source: BookSource) -> SourceDiagnosticReport {

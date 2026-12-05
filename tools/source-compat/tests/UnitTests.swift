@@ -2882,6 +2882,164 @@ struct UnitTests {
         check("清空后结果清空", "\(resetHits)", "0")
         check("清空后不再持有旧关键词", resetKeyword, "")
 
+        // ===== 阶段 F：书源批量管理 =====
+        print("阶段 F 书源批量管理")
+
+        func fSource(_ name: String, _ url: String, enabled: Bool = true) -> BookSource {
+            let object: [String: Any] = [
+                "bookSourceName": name,
+                "bookSourceUrl": url,
+                "searchUrl": "https://batch-search.example/q={{key}}",
+                "ruleSearch": ["bookList": "//div[@class='item']", "name": "//h3/text()"],
+                "ruleToc": ["chapterList": "//ul/li"],
+                "ruleContent": ["content": "//div[@id='content']/text()"],
+                "header": "{\"User-Agent\":\"UA-Test\"}",
+                "jsLib": "function sign(input) { return input; }",
+            ]
+            let rawJSON = (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
+            return BookSource(id: UUID(), name: name, group: "批量组", sourceURL: url, type: 0,
+                              enabled: enabled, enabledExplore: true, exploreURL: "",
+                              searchURL: "https://batch-search.example/q={{key}}",
+                              header: "", comment: "", weight: 0, lastUpdateTime: 0,
+                              importedAt: Date(), collectionName: nil, rawJSON: rawJSON)
+        }
+
+        let batchDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bs-batch-\(UUID().uuidString)", isDirectory: true)
+
+        let batchResult = await MainActor.run { () -> (BookSourceStore, BookSource, BookSource, BookSource, BookSource) in
+            let store = BookSourceStore(directory: batchDir)
+            let s1 = fSource("批量一", "https://f1.example")
+            let s2 = fSource("批量二", "https://f2.example", enabled: false)
+            let s3 = fSource("批量三", "https://f3.example")
+            let s4 = fSource("批量四", "https://f4.example")
+            store.apply(candidates: [s1, s2, s3, s4], policy: .skip)
+            check("批量测试前置数量", "\(store.sources.count)", "4")
+
+            // 批量启用：混合状态里只改禁用的那条，未选中的不动。
+            let enabledChanged = store.setEnabled(true, for: [s1.id, s2.id, s4.id])
+            check("批量启用只改禁用项", "\(enabledChanged)", "1")
+            check("批量启用生效", "\(store.source(id: s2.id)?.enabled ?? true)", "true")
+            check("批量启用不影响未选中", "\(store.source(id: s3.id)?.enabled ?? false)", "true")
+
+            // 批量禁用：未选中的保持启用。
+            let disabledChanged = store.setEnabled(false, for: [s1.id, s2.id])
+            check("批量禁用数量", "\(disabledChanged)", "2")
+            check("批量禁用生效", "\(store.source(id: s1.id)?.enabled ?? true)", "false")
+            check("批量禁用不影响未选中", "\(store.source(id: s4.id)?.enabled ?? false)", "true")
+
+            // 批量删除：只删选中的，未选中的书源与其配置保留。
+            store.delete(ids: [s1.id, s2.id])
+            check("批量删除移除选中项",
+                  "\(store.sources.contains { $0.id == s1.id } || store.sources.contains { $0.id == s2.id })",
+                  "false")
+            check("批量删除不影响未选中", "\(store.sources.count)", "2")
+
+            // 批量导出所选：字段必须完整且能重新导入。
+            let selected = store.sources.filter { $0.id == s3.id || $0.id == s4.id }
+            let data = (try? BookSourceMaintenance.exportData(sources: selected)) ?? Data()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            checkContains("批量导出保留搜索规则", text, "bookList")
+            checkContains("批量导出保留目录规则", text, "chapterList")
+            checkContains("批量导出保留正文规则", text, "content")
+            checkContains("批量导出保留请求头", text, "UA-Test")
+            checkContains("批量导出保留 jsLib", text, "function sign")
+            let reimported = try? BookSourceParser.parse(data: data, origin: "batch-export.json")
+            check("批量导出可重新导入",
+                  "\(reimported?.sources.filter(\.isUsable).count ?? 0)", "2")
+
+            // 重新导入后落库：原有书源按去重键跳过，不产生重复数据。
+            let roundTrip = reimported?.sources.filter(\.isUsable).map { item in
+                BookSource(id: UUID(), name: item.name, group: item.group, sourceURL: item.sourceURL,
+                           type: item.type, enabled: item.enabled, enabledExplore: true,
+                           exploreURL: "", searchURL: item.sourceURL, header: "", comment: "",
+                           weight: 0, lastUpdateTime: 0, importedAt: Date(),
+                           collectionName: nil, rawJSON: item.rawJSON)
+            } ?? []
+            let outcome = store.apply(candidates: roundTrip, policy: .skip)
+            check("导出再导入不产生重复", outcome.summary, "跳过重复 2。")
+
+            return (store, s1, s2, s3, s4)
+        }
+        storeFlushAndCleanup: do {
+            let (store, s1, s2, s3, s4) = batchResult
+            store.flush()
+            // 启用 / 禁用批量操作必须真正落盘：新实例读出来状态一致。
+            let reloaded = BookSourceStore(directory: batchDir)
+            check("批量禁用状态已持久化",
+                  "\(reloaded.sources.first { $0.id == s3.id }?.enabled ?? false)", "true")
+            check("批量删除已持久化",
+                  "\(reloaded.sources.contains { $0.id == s1.id || $0.id == s2.id })", "false")
+        }
+        try? FileManager.default.removeItem(at: batchDir)
+
+        // 批量删除提示：写清数量、书籍保留与进度不变。
+        let batchMessage = BookSourceBatchOperations.deletionMessage(
+            sourceNames: ["批量三", "批量四"], remoteBookCount: 3)
+        checkContains("批量删除提示说明数量", batchMessage, "2 个书源")
+        checkContains("批量删除提示说明书籍保留", batchMessage, "3 本")
+        checkContains("批量删除提示说明进度不变", batchMessage, "阅读进度不变")
+        let singleBatchMessage = BookSourceBatchOperations.deletionMessage(
+            sourceNames: ["批量三"], remoteBookCount: 0)
+        checkContains("单条批量删除提示用书名", singleBatchMessage, "《批量三》")
+        checkContains("无书架书籍时的说明", singleBatchMessage, "没有来自")
+
+        // 多选集合语义：与界面共用 BookSourceBatchOperations 的实现。
+        let idA = UUID()
+        let idB = UUID()
+        let idC = UUID()
+        check("多选切换选中", "\(BookSourceBatchOperations.toggledSelection(current: [], id: idA).contains(idA))", "true")
+        check("多选切换取消", "\(BookSourceBatchOperations.toggledSelection(current: [idA], id: idA).isEmpty)", "true")
+        let allIDs = [idA, idB, idC]
+        check("全选包含全部可见项",
+              "\(BookSourceBatchOperations.isAllSelected(current: BookSourceBatchOperations.selectAll(current: [], visibleIDs: allIDs), visibleIDs: allIDs))",
+              "true")
+        check("取消全选清空可见项",
+              "\(BookSourceBatchOperations.deselectAll(current: Set(allIDs), visibleIDs: allIDs).isEmpty)",
+              "true")
+        check("部分选中不算全选",
+              "\(BookSourceBatchOperations.isAllSelected(current: [idA], visibleIDs: allIDs))",
+              "false")
+        check("空列表不算全选",
+              "\(BookSourceBatchOperations.isAllSelected(current: [], visibleIDs: []))",
+              "false")
+        check("清理失效选中",
+              "\(BookSourceBatchOperations.prunedSelection(current: [idA, idB, idC], existingIDs: [idB]).count)",
+              "1")
+
+        // 批量检测结果汇总：区分通过 / 失败 / 不支持，并按归因统计失败原因。
+        let stageKeys = ["json", "categories", "books", "cover", "search", "detail", "toc", "content"]
+        func fStage(_ key: String, _ status: DiagnosticStage.Status, reason: String? = nil) -> DiagnosticStage {
+            DiagnosticStage(key: key, title: key, status: status, detail: "细节",
+                            count: 0, milliseconds: 0, reason: reason)
+        }
+        func fReport(_ name: String, stages: [DiagnosticStage]) -> SourceDiagnosticReport {
+            SourceDiagnosticReport(sourceID: name, name: name, sourceURL: "https://\(name).example",
+                                   exploreKind: "无", jsLibBytes: 0, stages: stages)
+        }
+        let detectSummary = BookSourceBatchOperations.detectSummary(reports: [
+            fReport("全过源", stages: stageKeys.map { fStage($0, .pass) }),
+            fReport("超时源", stages: stageKeys.map {
+                fStage($0, $0 == "search" ? .fail : .pass, reason: "timeout")
+            }),
+            fReport("被拦源", stages: stageKeys.map {
+                fStage($0, $0 == "json" ? .pass : ($0 == "books" ? .fail : .skip), reason: "blocked")
+            }),
+            fReport("空配置源", stages: stageKeys.map { fStage($0, .skip) }),
+        ])
+        check("汇总总数", "\(detectSummary.total)", "4")
+        check("汇总通过数", "\(detectSummary.allPassed)", "1")
+        check("汇总失败数", "\(detectSummary.failed)", "2")
+        check("汇总不支持数", "\(detectSummary.notSupported)", "1")
+        check("失败归因统计超时", "\(detectSummary.reasonCounts["timeout"] ?? 0)", "1")
+        check("失败归因统计拦截", "\(detectSummary.reasonCounts["blocked"] ?? 0)", "1")
+        check("归因中文标签超时", BookSourceBatchOperations.reasonLabel("timeout"), "超时")
+        check("归因中文标签拦截", BookSourceBatchOperations.reasonLabel("blocked"), "站点拒绝访问")
+        check("归因中文标签兜底", BookSourceBatchOperations.reasonLabel("unknown-x"), "其他异常")
+        checkContains("汇总一行说明含通过数", BookSourceBatchOperations.summaryLine(detectSummary), "通过 1")
+        checkContains("汇总一行说明含总数", BookSourceBatchOperations.summaryLine(detectSummary), "共 4")
+        checkContains("汇总一行说明含未检完", BookSourceBatchOperations.summaryLine(detectSummary, unfinished: 1), "未检完 1")
+
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)
     }

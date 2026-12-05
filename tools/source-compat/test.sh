@@ -34,7 +34,7 @@ cp "$ROOT/SwiftRead/Services/BookSummaryText.swift" "$WORK/"
 cp "$ROOT/SwiftRead/Services/BookDetailInfo.swift" "$WORK/"
 cp "$ROOT/SwiftRead/EPUBParser/HTMLTokenizer.swift" "$WORK/"
 cp "$ROOT/SwiftRead/EPUBParser/OPFParser.swift" "$WORK/"
-cp "$ROOT/SwiftRead/Services/BookSource/"{LegadoCompat,XPathEngine,JsoupBridge,BookSourceVariableStore,BookSourceRuntime,ContentQuality,HTMLEngine,LegadoRuleEngine,LegadoJavaScriptEngine,BookSourceNetwork,BookSourceService,BookSourceMaintenance,BookSourceParser,BookSourceStore}.swift "$WORK/"
+cp "$ROOT/SwiftRead/Services/BookSource/"{LegadoCompat,XPathEngine,JsoupBridge,BookSourceVariableStore,BookSourceRuntime,ContentQuality,HTMLEngine,LegadoRuleEngine,LegadoJavaScriptEngine,BookSourceNetwork,BookSourceService,BookSourceMaintenance,BookSourceParser,BookSourceStore,BookSourceDiagnosticReport,BookSourceBatchOperations}.swift "$WORK/"
 cp "$ROOT/tools/source-compat/tests/UnitTests.swift" "$WORK/"
 
 swiftc -O -o "$WORK/tests" "$WORK"/*.swift

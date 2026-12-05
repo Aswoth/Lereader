@@ -126,6 +126,21 @@ final class BookSourceStore: ObservableObject {
         persist()
     }
 
+    /// 批量启用 / 禁用：只改动命中的条目，未选中的书源保持原状。
+    /// 返回实际改动的数量，便于界面反馈「已启用 N 个」。
+    @discardableResult
+    func setEnabled(_ enabled: Bool, for ids: Set<UUID>) -> Int {
+        var changed = 0
+        for index in sources.indices where ids.contains(sources[index].id) {
+            if sources[index].enabled != enabled {
+                sources[index].enabled = enabled
+                changed += 1
+            }
+        }
+        if changed > 0 { persist() }
+        return changed
+    }
+
     func delete(id: UUID) {
         let removed = sources.filter { $0.id == id }
         sources.removeAll { $0.id == id }
