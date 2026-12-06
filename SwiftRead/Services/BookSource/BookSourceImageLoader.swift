@@ -128,7 +128,7 @@ final class BookSourceImageLoader {
         // 第一轮带上下文，第二轮去掉 Referer 再试（部分站点对错误 Referer 反而更严格）。
         for attempt in 0..<2 {
             var request = URLRequest(url: url)
-            request.timeoutInterval = TimeInterval(BookSourceRuntime.shared.requestTimeout)
+            request.timeoutInterval = TimeInterval(BookSourceRuntime.shared.searchTimeout)
             request.httpShouldHandleCookies = sameSite
             var attemptHeaders = headers
             if attempt == 1, !sameSite, attemptHeaders["Referer"] != nil {

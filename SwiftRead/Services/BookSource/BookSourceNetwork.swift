@@ -37,7 +37,10 @@ final class BookSourceNetwork {
 
     private init() {
         let config = URLSessionConfiguration.default
-        let timeout = TimeInterval(BookSourceRuntime.shared.requestTimeout)
+        // 会话级兜底：各请求会按用途（搜索/目录/正文）覆盖 per-request 超时，
+        // 这里取最大值保证配置永远不会被会话级设置提前掐断。
+        let timeout = TimeInterval(max(BookSourceRuntime.shared.searchTimeout,
+                                       BookSourceRuntime.shared.contentTimeout))
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout + 10
         config.httpShouldSetCookies = true
@@ -49,6 +52,8 @@ final class BookSourceNetwork {
 
     /// 书源请求。`charset` 来自书源规则里的编码声明（如 gb2312）。
     /// `bodyData` 为原始字节请求体（java.net.URL 垫片的二进制 POST），优先于 `body`。
+    /// `timeout`：本次请求的超时秒数；缺省取正文超时（阅读链路的主体），
+    /// 搜索/目录调用方显式传入各自设置，保证三类超时分别真实生效。
     func fetch(urlString: String,
                method: String = "GET",
                body: String? = nil,
@@ -56,13 +61,14 @@ final class BookSourceNetwork {
                headers: [String: String] = [:],
                charset: String? = nil,
                referer: String? = nil,
+               timeout: Int? = nil,
                allowChallengeRetry: Bool = true) async throws -> BookSourceResponse {
         guard let url = Self.makeURL(urlString) else {
             throw BookSourceNetworkError.invalidURL(urlString)
         }
         var request = URLRequest(url: url)
         request.httpMethod = method.uppercased() == "POST" ? "POST" : "GET"
-        request.timeoutInterval = TimeInterval(BookSourceRuntime.shared.requestTimeout)
+        request.timeoutInterval = TimeInterval(timeout ?? BookSourceRuntime.shared.contentTimeout)
 
         var merged = headers
         // 浏览器 UA 兜底，避免大量站点直接返回 403。
@@ -229,7 +235,8 @@ final class BookSourceNetwork {
         }
         // 必须带超时：JS 里的 java.ajax 是同步调用的，站点无响应时不能把执行线程永久挂住。
         // JS 里的同步请求比普通请求多给 5 秒余量，但同样受「超时时间」设置支配。
-        let syncTimeout = TimeInterval(BookSourceRuntime.shared.requestTimeout) + 5
+        let syncTimeout = TimeInterval(max(BookSourceRuntime.shared.searchTimeout,
+                                           BookSourceRuntime.shared.contentTimeout)) + 5
         if semaphore.wait(timeout: .now() + syncTimeout) == .timedOut {
             throw BookSourceNetworkError.timeout
         }

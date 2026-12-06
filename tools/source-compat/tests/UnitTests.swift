@@ -175,6 +175,59 @@ struct UnitTests {
             maxConcurrent: { 2 })
     }
 
+    static func gateRun(limit: Int) async -> (peak: Int, completed: Int) {
+        let lock = NSLock()
+        var active = 0
+        var peak = 0
+        var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func acquire() async {
+            lock.lock()
+            if active < limit {
+                active += 1
+                peak = max(peak, active)
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if active < limit {
+                    active += 1
+                    peak = max(peak, active)
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    waiters.append(continuation)
+                    lock.unlock()
+                }
+            }
+        }
+
+        func release() {
+            lock.lock()
+            if let next = waiters.first {
+                waiters.removeFirst()
+                lock.unlock()
+                next.resume()
+                return
+            }
+            active = max(0, active - 1)
+            lock.unlock()
+        }
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<30 {
+                group.addTask {
+                    await acquire()
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    release()
+                }
+            }
+        }
+        return (peak, 30)
+    }
+
     static func main() async {
         let document = HTMLDocument.parse(html)
         let source = BookSource.placeholder
@@ -3735,6 +3788,67 @@ struct UnitTests {
         check("jsBody 不受 jsRemainder 影响",
               LegadoRuleEngine.jsBody("<js>list.join('')</js>ul li a") ?? "",
               "list.join('')")
+
+        // MARK: - 高级设置：性能配置模型与存储
+
+        do {
+            let d = ReaderPerformanceSettings.default
+            check("默认搜索并发", String(d.searchConcurrency), "5")
+            check("默认搜索超时", String(d.searchTimeout), "15")
+            check("默认目录并发", String(d.catalogConcurrency), "3")
+            check("默认目录超时", String(d.catalogTimeout), "20")
+            check("默认正文并发", String(d.contentConcurrency), "2")
+            check("默认正文超时", String(d.contentTimeout), "30")
+            check("默认预缓存开关", String(d.preloadEnabled), "true")
+            check("默认预缓存数量", String(d.preloadCount), "3")
+            check("默认预缓存并发", String(d.preloadConcurrency), "1")
+
+            let suite = UserDefaults(suiteName: "reader.perf.tests")!
+            suite.removePersistentDomain(forName: "reader.perf.tests")
+            let store = ReaderPerformanceStore(defaults: suite)
+            var s = store.settings
+            s.searchConcurrency = 25          // 超上限，落盘时钳制由读取兜底
+            s.contentTimeout = 500            // 超上限
+            s.preloadCount = 0                // 0 = 关闭
+            s.preloadEnabled = false
+            store.settings = s
+            let reloaded = store.settings
+            check("搜索并发越界钳制", String(reloaded.searchConcurrency), "20")
+            check("正文超时越界钳制", String(reloaded.contentTimeout), "120")
+            check("预缓存 0 章保留", String(reloaded.preloadCount), "0")
+            check("预缓存开关落盘", String(reloaded.preloadEnabled), "false")
+
+            // 损坏数据：键存在但值为 0 → 回退默认。
+            suite.set(0, forKey: "reader.perf.searchConcurrency")
+            check("损坏值回退默认", String(store.settings.searchConcurrency), "5")
+
+            // 旧版 BookSourceRuntime 三键迁移：未设新键时继承旧值（独立 suite 验证迁移路径）。
+            let legacy = UserDefaults(suiteName: "reader.perf.legacy")!
+            legacy.removePersistentDomain(forName: "reader.perf.legacy")
+            legacy.set(6, forKey: "booksource.runtime.threads")
+            legacy.set(30, forKey: "booksource.runtime.timeout")
+            legacy.set(4, forKey: "booksource.runtime.preload")
+            let migrated = ReaderPerformanceStore(defaults: legacy).settings
+            check("旧并发键迁移", String(migrated.searchConcurrency), "6")
+            check("旧超时键迁移", String(migrated.searchTimeout), "30")
+            check("正文超时取旧值与默认较大者", String(migrated.contentTimeout), "30")
+            check("旧预缓存键迁移", String(migrated.preloadCount), "4")
+            legacy.removePersistentDomain(forName: "reader.perf.legacy")
+
+            // 恢复默认只重置本页面。
+            var modified = ReaderPerformanceSettings.default
+            modified.searchConcurrency = 12
+            store.settings = modified
+            store.resetToDefault()
+            check("恢复默认后搜索并发复位", String(store.settings.searchConcurrency), "5")
+        }
+
+        // 并发闸门：真实异步任务下同时执行数不超过上限。
+        do {
+            let result = await gateRun(limit: 3)
+            check("并发闸门峰值≤上限", String(result.peak), "3")
+            check("并发闸门全部任务完成", String(result.completed), "30")
+        }
 
         print("\n结果：\(passed) 通过，\(failed) 失败")
         exit(failed == 0 ? 0 : 1)

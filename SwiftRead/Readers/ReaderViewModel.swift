@@ -93,6 +93,9 @@ final class ReaderViewModel: ObservableObject {
     private var layoutSignature = ""
     private var neighborTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
+    /// 章节预缓存任务：换源/关书/设置变化时整批取消；generation 防止旧书籍任务回写。
+    private var preloadTasks: [Int: Task<Void, Never>] = [:]
+    private var preloadGeneration = 0
     private var toastTask: Task<Void, Never>?
     private var chapterTasks: [Int: Task<Bool, Never>] = [:]
     /// 排版代次：跳章/重排会自增，旧的后台排版结果不会覆盖新的阅读位置。
@@ -255,6 +258,7 @@ final class ReaderViewModel: ObservableObject {
         guard book.isRemote else { return }
         saveTask?.cancel()
         neighborTask?.cancel()
+        cancelChapterPreload()
         for task in chapterTasks.values { task.cancel() }
         chapterTasks.removeAll()
 
@@ -303,6 +307,7 @@ final class ReaderViewModel: ObservableObject {
     /// 关闭阅读器：保存进度与阅读时长。
     func close() {
         neighborTask?.cancel()
+        cancelChapterPreload()
         saveTask?.cancel()
         settingsCancellable?.cancel()
         for task in chapterTasks.values { task.cancel() }
@@ -727,6 +732,55 @@ final class ReaderViewModel: ObservableObject {
             guard let self else { return }
             await self.buildNeighborSnapshots()
         }
+        scheduleChapterPreload()
+    }
+
+    // MARK: - 章节预缓存
+
+    /// 按「高级设置 → 章节预缓存」的策略，把当前章之后的章节正文提前取回缓存。
+    ///
+    /// - 当前章永远由 `prepareChapter` 加载，优先级高于预缓存（预缓存走
+    ///   `withPreloadSlot`，与正文共享并发预算且让位给阅读等待者）；
+    /// - 已有缓存的章节直接跳过，不重复请求；
+    /// - 翻章/换源/关书时 `cancelChapterPreload` 取消失效任务，只预缓存当前章之后的
+    ///   `preloadCount` 章窗口，不会扩张到整本书；
+    /// - 失败静默：预缓存任务失败不影响阅读，正常翻到该章时会按原链路重试。
+    private func scheduleChapterPreload() {
+        cancelChapterPreload()
+        let runtime = BookSourceRuntime.shared
+        guard runtime.preloadEnabled else { return }
+        let count = runtime.chapterPreload
+        guard count > 0 else { return }
+        // 并发数也在设置里（1～3），但任务统一排队进共享正文闸门，
+        // 由 `withPreloadSlot` 与正文请求一起受限，不会超过正文并发上限。
+        let generation = preloadGeneration
+        let startIndex = currentChapter + 1
+        let endIndex = min(currentChapter + count, chapters.count - 1)
+        guard startIndex <= endIndex, let document else { return }
+
+        Task { [weak self] in
+            guard let self else { return }
+            for index in startIndex...endIndex {
+                guard generation == self.preloadGeneration,
+                      runtime.preloadEnabled, count > 0 else { return }
+                let cached = await document.hasChapterCache(index)
+                guard generation == self.preloadGeneration else { return }
+                guard !cached else { continue }
+                let task = Task { [weak self] in
+                    _ = await document.preloadChapter(index)
+                }
+                self.preloadTasks[index] = task
+                await task.value
+                self.preloadTasks[index] = nil
+            }
+        }
+    }
+
+    /// 取消全部在途预缓存任务。换章、换源、关书、设置关闭时调用。
+    private func cancelChapterPreload() {
+        preloadGeneration &+= 1
+        for task in preloadTasks.values { task.cancel() }
+        preloadTasks.removeAll()
     }
 
     private func buildNeighborSnapshots() async {

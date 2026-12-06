@@ -146,6 +146,17 @@ actor RemoteChapterCache {
         return (removed, disk)
     }
 
+    /// 只查缓存不发网络：内存命中或磁盘文件在 TTL 内都算有缓存。
+    /// 预缓存用它在发起请求前跳过已缓存章节。
+    func hasCachedText(for chapter: RemoteChapter, link: RemoteBookLink) -> Bool {
+        let key = Self.cacheKey(chapter: chapter, link: link)
+        if let entry = memory[key], Date().timeIntervalSince(entry.date) < ttl {
+            return true
+        }
+        let file = Self.fileURL(key: key, link: link, root: directory)
+        return Self.readCache(file, ttl: ttl) != nil
+    }
+
     /// 清空全部章节缓存（缓存管理页调用）：磁盘整目录删除 + 内存清空。
     /// 写缓存的 `writeCache` 会按需重建目录，清理后阅读器重新下载即可。
     func clearAll() {

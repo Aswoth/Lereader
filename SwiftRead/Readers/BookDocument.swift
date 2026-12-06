@@ -30,6 +30,9 @@ protocol BookDocument: AnyObject {
     func image(forResolvedKey key: String, maxPixelSize: Int) async -> UIImage?
     /// 释放全屏查看用的临时图片缓存。
     func releaseFullScreenImages()
+    /// 章节预缓存能力：远程书实现，本地书（TXT/EPUB 全文已在本地）默认不支持。
+    func preloadChapter(_ index: Int) async -> Bool
+    func hasChapterCache(_ index: Int) async -> Bool
 }
 
 extension BookDocument {
@@ -41,4 +44,6 @@ extension BookDocument {
     func chapterIndex(forStableKey key: String) -> Int? { nil }
     func image(forResolvedKey key: String, maxPixelSize: Int) async -> UIImage? { nil }
     func releaseFullScreenImages() {}
+    func preloadChapter(_ index: Int) async -> Bool { false }
+    func hasChapterCache(_ index: Int) async -> Bool { true }
 }

@@ -129,6 +129,32 @@ final class RemoteBookDocument: BookDocument {
         contentCache.removeAll()
     }
 
+    // MARK: - 章节预缓存
+
+    /// 指定章节是否已有磁盘缓存（不发起网络）。
+    func hasChapterCache(_ index: Int) async -> Bool {
+        guard remoteChapters.indices.contains(index) else { return false }
+        return await cache.hasCachedText(for: remoteChapters[index], link: link)
+    }
+
+    /// 预取一章正文到 RemoteChapterCache（磁盘 + 内存两级）。
+    ///
+    /// 走与正常阅读完全相同的 `cache.text(for:link:)` 链路：键含书源 URL + 书籍 URL + 章节 ID，
+    /// 不会与其他书籍/章节混用；失败静默返回 false，不影响阅读。
+    @discardableResult
+    func preloadChapter(_ index: Int) async -> Bool {
+        guard remoteChapters.indices.contains(index) else { return false }
+        do {
+            _ = try await BookSourceRuntime.shared.withPreloadSlot {
+                try await self.cache.text(for: self.remoteChapters[index], link: self.link)
+            }
+            return true
+        } catch {
+            // 预缓存失败不提示、不影响阅读；缓存层本身也会拒绝空正文落盘。
+            return false
+        }
+    }
+
     // MARK: - 章节定位
 
     func stableKey(forChapter index: Int) -> String? {

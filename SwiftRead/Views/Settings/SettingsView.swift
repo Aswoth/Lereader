@@ -74,6 +74,13 @@ struct SettingsView: View {
                         entryRow(icon: "internaldrive",
                                  title: "缓存管理")
                     }
+
+                    NavigationLink {
+                        AdvancedSettingsView()
+                    } label: {
+                        entryRow(icon: "gearshape.2",
+                                 title: "高级设置")
+                    }
                 }
 
                 Section {

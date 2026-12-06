@@ -291,13 +291,12 @@ final class BookSourceService {
                                            charset: spec.charset,
                                            extraHeaders: spec.headers,
                                            source: source,
-                                           referer: source.sourceURL)
+                                           referer: source.sourceURL,
+                                           timeout: BookSourceRuntime.shared.searchTimeout)
         let books = try parseBooks(response: response, rule: ruleSearch, source: source)
         guard !books.isEmpty else { throw BookSourceServiceError.emptyResult }
         return books
     }
-
-    // MARK: - 详情与目录
 
     // MARK: - 详情与目录
 
@@ -313,7 +312,8 @@ final class BookSourceService {
                                            charset: spec.charset,
                                            extraHeaders: spec.headers,
                                            source: source,
-                                           referer: source.sourceURL)
+                                           referer: source.sourceURL,
+                                           timeout: BookSourceRuntime.shared.catalogTimeout)
         let document = HTMLDocument.parse(response.text)
         let context = LegadoRuleContext(source: source, baseURL: response.finalURL,
                                         book: ["name": book.name, "author": book.author,
@@ -370,7 +370,8 @@ final class BookSourceService {
                                                               charset: tocSpec.charset,
                                                               extraHeaders: tocSpec.headers,
                                                               source: source,
-                                                              referer: spec.url)
+                                                              referer: spec.url,
+                                                              timeout: BookSourceRuntime.shared.catalogTimeout)
                         tocDocument = HTMLDocument.parse(tocResponse.text)
                         tocBase = tocResponse.finalURL
                         tocJSON = Self.jsonValue(from: tocResponse.text)
@@ -423,7 +424,8 @@ final class BookSourceService {
                                                           charset: next.charset,
                                                           extraHeaders: next.headers,
                                                           source: source,
-                                                          referer: book.bookURL) else { continue }
+                                                          referer: book.bookURL,
+                                                          timeout: BookSourceRuntime.shared.catalogTimeout) else { continue }
                 let document = HTMLDocument.parse(response.text)
                 let more = try await parseChapters(document: document,
                                                    json: Self.jsonValue(from: response.text),
@@ -903,7 +905,8 @@ final class BookSourceService {
                                            charset: spec.charset,
                                            extraHeaders: spec.headers,
                                            source: source,
-                                           referer: book.bookURL.isEmpty ? source.sourceURL : book.bookURL)
+                                           referer: book.bookURL.isEmpty ? source.sourceURL : book.bookURL,
+                                           timeout: BookSourceRuntime.shared.contentTimeout)
         let document = HTMLDocument.parse(response.text)
         let context = LegadoRuleContext(source: source, baseURL: response.finalURL,
                                         book: ["name": book.name, "author": book.author,
@@ -935,7 +938,8 @@ final class BookSourceService {
                                                               charset: next.charset,
                                                               extraHeaders: next.headers,
                                                               source: source,
-                                                              referer: spec.url) else { continue }
+                                                              referer: spec.url,
+                                                              timeout: BookSourceRuntime.shared.contentTimeout) else { continue }
                 let nextDocument = HTMLDocument.parse(nextResponse.text)
                 let extra = extractContentText(contentRule, document: nextDocument,
                                                json: Self.jsonValue(from: nextResponse.text),
@@ -1240,7 +1244,8 @@ final class BookSourceService {
                            charset: String? = nil,
                            extraHeaders: [String: String] = [:],
                            source: BookSource,
-                           referer: String?) async throws -> BookSourceResponse {
+                           referer: String?,
+                           timeout: Int? = nil) async throws -> BookSourceResponse {
         var headers = resolvedHeaders(for: source)
         extraHeaders.forEach { headers[$0.key] = $0.value }
         return try await BookSourceNetwork.shared.fetch(urlString: url,
@@ -1248,7 +1253,8 @@ final class BookSourceService {
                                                         body: body,
                                                         headers: headers,
                                                         charset: charset ?? source.string("charset"),
-                                                        referer: referer)
+                                                        referer: referer,
+                                                        timeout: timeout)
     }
 
     // MARK: - 辅助
