@@ -146,6 +146,13 @@ actor RemoteChapterCache {
         return (removed, disk)
     }
 
+    /// 清空全部章节缓存（缓存管理页调用）：磁盘整目录删除 + 内存清空。
+    /// 写缓存的 `writeCache` 会按需重建目录，清理后阅读器重新下载即可。
+    func clearAll() {
+        memory.removeAll()
+        try? FileManager.default.removeItem(at: directory)
+    }
+
     /// 供测试观察内存命中情况。
     func cachedText(for chapter: RemoteChapter, link: RemoteBookLink) -> String? {
         memory[Self.cacheKey(chapter: chapter, link: link)]?.text

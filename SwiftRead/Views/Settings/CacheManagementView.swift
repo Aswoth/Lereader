@@ -110,7 +110,7 @@ struct CacheManagementView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将清理图片内存缓存、EPUB 解析缓存、TXT 章节索引、临时文件和 Web 缓存。书籍与阅读数据不会受影响。")
+            Text("将清理封面图片、章节正文、网络响应、EPUB 解析、TXT 章节索引、临时文件和 Web 缓存。书籍与阅读数据不会受影响。")
         }
         .confirmationDialog(pendingCategory.map { "清理「\($0.title)」？" } ?? "清理缓存",
                             isPresented: Binding(get: { pendingCategory != nil },
@@ -138,7 +138,7 @@ struct CacheManagementView: View {
     }
 
     private func refresh() async {
-        categories = CacheManager.categories()
+        categories = await CacheManager.categories()
     }
 
     private func clear(_ category: CacheCategory) async {
