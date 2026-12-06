@@ -14,7 +14,6 @@ struct DiscoverView: View {
     @State private var query = ""
     @State private var pinnedKeys: [String] = []
     @State private var path: [BookSource] = []
-    @State private var menuSource: BookSource?
     @State private var searchSource: BookSource?
 
     private var accent: Color { Color(hex: appSettings.appAccentHex) }
@@ -42,10 +41,6 @@ struct DiscoverView: View {
                         sourceList
                     }
                 }
-
-                if let menuSource {
-                    sourceMenu(menuSource)
-                }
             }
             .navigationTitle("发现")
             .navigationBarTitleDisplayMode(.inline)
@@ -64,9 +59,6 @@ struct DiscoverView: View {
             .onChange(of: store.sources) { _, _ in
                 // 书源被删除后清理无效置顶记录；禁用不清理，重新启用要能恢复位置。
                 prunePinnedKeys()
-                if let menuSource, store.source(id: menuSource.id)?.enabled != true {
-                    dismissMenu()
-                }
                 if let searchSource, store.source(id: searchSource.id)?.enabled != true {
                     self.searchSource = nil
                 }
@@ -166,13 +158,9 @@ struct DiscoverView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
         .contentShape(Rectangle())
-        .onTapGesture {
-            guard menuSource == nil else { return }
-            path.append(source)
-        }
-        .onLongPressGesture(minimumDuration: 0.35) {
-            presentMenu(source)
-        }
+        .onTapGesture { path.append(source) }
+        // 长按菜单用系统 contextMenu：动画与系统菜单（如书架「更多」按钮）完全一致。
+        .contextMenu { sourceContextMenu(source) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("轻点浏览该书源的分类，长按更多操作")
@@ -190,90 +178,27 @@ struct DiscoverView: View {
 
     // MARK: - 长按菜单
 
-    private func presentMenu(_ source: BookSource) {
-        guard store.source(id: source.id)?.enabled == true else { return }
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-            menuSource = source
-        }
-    }
-
-    private func dismissMenu() {
-        withAnimation(.easeOut(duration: 0.16)) {
-            menuSource = nil
-        }
-    }
-
-    private func runMenuAction(_ action: @escaping () -> Void) {
-        dismissMenu()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: action)
-    }
-
+    /// 系统 contextMenu 菜单项（系统自带「取消」，动画与系统菜单一致）。
     @ViewBuilder
-    private func sourceMenu(_ source: BookSource) -> some View {
+    private func sourceContextMenu(_ source: BookSource) -> some View {
         let pinned = DiscoverSourceCatalog.isPinned(source, pinnedKeys: pinnedKeys)
-
-        ZStack {
-            Color.black.opacity(0.16)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture { dismissMenu() }
-
-            VStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(source.name)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                    Text(description(of: source))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
-
-                Divider().opacity(0.55)
-
-                menuRow(pinned ? "取消置顶" : "置顶",
-                        icon: pinned ? "pin.slash" : "pin") {
-                    togglePin(source)
-                }
-                menuRow("使用此源搜索", icon: "magnifyingglass") {
-                    guard store.source(id: source.id)?.enabled == true else { return }
-                    searchSource = source
-                }
-                Divider().opacity(0.55).padding(.leading, 16)
-                menuRow("取消", icon: "xmark") {}
-            }
-            .frame(width: 262)
-            .glassSurface(corner: 20)
-            .shadow(color: .black.opacity(0.24), radius: 30, y: 14)
-            .transition(.scale(scale: 0.94).combined(with: .opacity))
-        }
-        .transition(.opacity)
-    }
-
-    private func menuRow(_ title: String,
-                         icon: String,
-                         action: @escaping () -> Void) -> some View {
         Button {
-            runMenuAction(action)
+            togglePin(source)
         } label: {
-            HStack(spacing: 11) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 20)
-                Text(title)
-                    .font(.system(size: 15))
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 16)
-            .frame(height: 46)
-            .contentShape(Rectangle())
+            Label(pinned ? "取消置顶" : "置顶",
+                  systemImage: pinned ? "pin.slash" : "pin")
         }
-        .buttonStyle(.plain)
+        Button {
+            searchSource = source
+        } label: {
+            Label("使用此源搜索", systemImage: "magnifyingglass")
+        }
+        Button {
+            // 真实落盘禁用：书源管理页同步显示禁用，发现页随即移除，全局搜索不再使用。
+            store.setEnabled(false, for: source.id)
+        } label: {
+            Label("禁用", systemImage: "power")
+        }
     }
 
     // MARK: - 置顶

@@ -23,8 +23,6 @@ struct LibraryView: View {
     @State private var isBatchBusy = false
     /// 当前被按住的书籍：只用于封面原地放大，松手即回弹。
     @State private var pressedBookID: UUID?
-    /// 长按后弹出的书籍菜单（自定义卡片，避免系统 contextMenu 把整块 cell 抬起）。
-    @State private var menuBook: Book?
     /// 正在查看详情的书籍（本地书）。
     @State private var detailBook: Book?
     @State private var refreshCatalogBook: Book?
@@ -45,7 +43,6 @@ struct LibraryView: View {
                 background.ignoresSafeArea()
                 content
                 if vm.isImporting { importOverlay }
-                if let book = menuBook { bookMenu(book) }
             }
             // 底部批量操作栏用 safeAreaInset 固定：滚动内容会自动让出这块空间，
             // 不会遮挡书架最后一本书，同时自动适配 Home Indicator。
@@ -243,6 +240,8 @@ struct LibraryView: View {
                 .scaleEffect(pressed ? 1.07 : 1)
                 .shadow(color: .black.opacity(pressed ? 0.20 : 0), radius: 12, y: 6)
                 .zIndex(pressed ? 1 : 0)
+                // 长按菜单只挂在封面上：抬起预览只有封面，书名/作者/进度不跟着抬起。
+                .contextMenu(if: !selection.isManaging) { bookContextMenu(book) }
             Text(book.title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary)
@@ -278,8 +277,7 @@ struct LibraryView: View {
             }
         }
         .bookPressable(enabled: !selection.isManaging,
-                       onChange: { setPressed(book, $0) },
-                       onLongPress: { presentMenu(for: book) })
+                       onChange: { setPressed(book, $0) })
         .onTapGesture { handleTap(book) }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isButton)
@@ -315,8 +313,8 @@ struct LibraryView: View {
                         }
                         .contentShape(Rectangle())
                         .bookPressable(enabled: !selection.isManaging,
-                                       onChange: { setPressed(book, $0) },
-                                       onLongPress: { presentMenu(for: book) })
+                                       onChange: { setPressed(book, $0) })
+                        .contextMenu(if: !selection.isManaging) { bookContextMenu(book) }
                         .onTapGesture { handleTap(book) }
                         .accessibilityAddTraits(.isButton)
                         .animation(.easeOut(duration: 0.18), value: selected)
@@ -363,105 +361,40 @@ struct LibraryView: View {
         }
     }
 
-    private func presentMenu(for book: Book) {
-        // 菜单出现时先让封面回到原位，视线交给菜单。
-        pressedBookID = nil
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-            menuBook = book
-        }
-    }
-
-    private func dismissMenu() {
-        withAnimation(.easeOut(duration: 0.18)) {
-            menuBook = nil
-        }
-    }
-
-    /// 先收起菜单，等收起动画走完再触发 alert / 打开阅读页。
-    private func runMenuAction(_ action: @escaping () -> Void) {
-        dismissMenu()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: action)
-    }
-
+    /// 长按菜单用系统 contextMenu（动画与系统菜单一致，系统自带「取消」）。
     @ViewBuilder
-    private func bookMenu(_ book: Book) -> some View {
-        ZStack {
-            Color.black.opacity(0.16)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture { dismissMenu() }
-
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    BookCoverView(book: book, compact: true)
-                        .frame(width: 34, height: 48)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(book.title)
-                            .font(.system(size: 15, weight: .semibold))
-                            .lineLimit(1)
-                        Text(book.displayAuthor)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
-
-                Divider().opacity(0.55)
-
-                menuRow("书籍详情", icon: "info.circle") { openDetail(book) }
-                menuRow(book.isFavorite ? "取消收藏" : "收藏",
-                        icon: book.isFavorite ? "star.slash" : "star") {
-                    LibraryStore.toggleFavorite(book, context: context)
-                }
-                menuRow("重命名", icon: "pencil") {
-                    renameText = book.title
-                    renameTarget = book
-                }
-                if book.isRemote {
-                    // 只有远程书籍能换源；TXT / EPUB 没有来源可换。
-                    menuRow("刷新目录", icon: "arrow.clockwise") {
-                        refreshCatalogBook = book
-                    }
-                }
-                Divider().opacity(0.55).padding(.leading, 16)
-                menuRow("删除", icon: "trash", destructive: true) { deleteTarget = book }
-                Divider().opacity(0.55)
-                menuRow("取消", icon: "xmark") {}
-            }
-            .frame(width: 268)
-            .glassSurface(corner: 20)
-            .shadow(color: .black.opacity(0.24), radius: 30, y: 14)
-            .transition(.scale(scale: 0.94).combined(with: .opacity))
-        }
-        .transition(.opacity)
-    }
-
-    private func menuRow(_ title: String,
-                         icon: String,
-                         destructive: Bool = false,
-                         action: @escaping () -> Void) -> some View {
+    private func bookContextMenu(_ book: Book) -> some View {
         Button {
-            runMenuAction(action)
+            openDetail(book)
         } label: {
-            HStack(spacing: 11) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 20)
-                Text(title)
-                    .font(.system(size: 15))
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(destructive ? Color.red : Color.primary)
-            .padding(.horizontal, 16)
-            .frame(height: 46)
-            .contentShape(Rectangle())
+            Label("书籍详情", systemImage: "info.circle")
         }
-        .buttonStyle(.plain)
+        Button {
+            LibraryStore.toggleFavorite(book, context: context)
+        } label: {
+            Label(book.isFavorite ? "取消收藏" : "收藏",
+                  systemImage: book.isFavorite ? "star.slash" : "star")
+        }
+        Button {
+            renameText = book.title
+            renameTarget = book
+        } label: {
+            Label("重命名", systemImage: "pencil")
+        }
+        if book.isRemote {
+            // 只有远程书籍能换源；TXT / EPUB 没有来源可换。
+            Button {
+                refreshCatalogBook = book
+            } label: {
+                Label("刷新目录", systemImage: "arrow.clockwise")
+            }
+        }
+        Divider()
+        Button(role: .destructive) {
+            deleteTarget = book
+        } label: {
+            Label("删除", systemImage: "trash")
+        }
     }
 
     private var emptyState: some View {
@@ -818,20 +751,19 @@ struct LibraryView: View {
 
 }
 
-/// 按下即反馈、松手回弹、长按弹菜单。
-/// 不使用系统 `contextMenu`：它会把整个 cell 连书名一起抬起并虚化背景，
-/// 而这里需要封面位置完全不动，只在原地做一次轻微缩放。
+/// 按下即反馈、松手回弹；长按菜单由系统 contextMenu 负责。
 private struct BookPressable: ViewModifier {
     let enabled: Bool
     let onChange: (Bool) -> Void
-    let onLongPress: () -> Void
 
     func body(content: Content) -> some View {
         if enabled {
-            content.onLongPressGesture(minimumDuration: 0.42,
+            // minimumDuration 设为无限：只取按下/松手状态，永远不会触发完成回调，
+            // 与 contextMenu 的长按手势不冲突。
+            content.onLongPressGesture(minimumDuration: .infinity,
                                        maximumDistance: 10,
                                        pressing: onChange,
-                                       perform: onLongPress)
+                                       perform: {})
         } else {
             content
         }
@@ -840,8 +772,18 @@ private struct BookPressable: ViewModifier {
 
 private extension View {
     func bookPressable(enabled: Bool,
-                       onChange: @escaping (Bool) -> Void,
-                       onLongPress: @escaping () -> Void) -> some View {
-        modifier(BookPressable(enabled: enabled, onChange: onChange, onLongPress: onLongPress))
+                       onChange: @escaping (Bool) -> Void) -> some View {
+        modifier(BookPressable(enabled: enabled, onChange: onChange))
+    }
+
+    /// 条件挂 contextMenu：管理模式下长按不弹书籍菜单。
+    @ViewBuilder
+    func contextMenu(if condition: Bool,
+                     @ViewBuilder items: () -> some View) -> some View {
+        if condition {
+            self.contextMenu(menuItems: items)
+        } else {
+            self
+        }
     }
 }
