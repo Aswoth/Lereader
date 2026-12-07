@@ -5,15 +5,15 @@
 <h1 align="center">闲阅 · Lereader</h1>
 
 <p align="center">
-  一个纯本地的 iOS 电子书阅读器，支持 TXT / EPUB，排版与主题全部可调。<br>
-  没有账号、没有云端、不联网——书和阅读记录只留在这台设备上。
+  一个纯本地的 iOS 电子书阅读器，支持 TXT / EPUB 与在线书源（阅读 3.0 规则），排版与主题全部可调。<br>
+  没有账号、没有云端——本地书籍与阅读记录只留在这台设备上。
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/platform-iOS%2017.0%2B-lightgrey" alt="iOS 17.0+">
   <img src="https://img.shields.io/badge/Swift-5.0-orange" alt="Swift 5.0">
   <img src="https://img.shields.io/badge/UI-SwiftUI%20%2B%20TextKit%202-blue" alt="SwiftUI + TextKit 2">
-  <img src="https://img.shields.io/badge/version-1.0.1-green" alt="1.0.1">
+  <img src="https://img.shields.io/badge/version-1.0.7-green" alt="1.0.7">
   <img src="https://github.com/desire668/Lereader/actions/workflows/release.yml/badge.svg" alt="Build Unsigned IPA">
 </p>
 
@@ -40,10 +40,17 @@
 **阅读**
 
 - 分页与滚动两种阅读模式，翻页动画可选
+- 全屏九宫格点击翻页：整个屏幕（含正文空白区域）按自定义区域执行上一页 / 下一页 / 菜单，可在阅读设置 → 交互 → 翻页区域中逐格自定义
 - 顶部 / 底部工具栏使用随阅读主题适配的毛玻璃材质（系统深色模式下也能保持浅色玻璃）
-- 目录、全文搜索、书签、高亮与笔记、阅读进度与用时统计
+- 目录（在线书按正文缓存状态灰显未缓存章节）、全文搜索、书签、高亮与笔记、阅读进度与用时统计
 - 长按选中文本，使用系统原生菜单复制 / 分享 / 查词典
-- 单手持机模式、自动隐藏工具栏、阅读时屏幕常亮
+- 自动隐藏工具栏、阅读时屏幕常亮
+
+**在线书源**
+
+- 导入阅读 3.0（Legado）规则书源，逐源搜索、换源阅读
+- 章节正文两级缓存（磁盘 + 内存），预缓存后续章节并预热排版，翻章即时显示
+- 高级设置：搜索 / 目录 / 正文请求并发数与超时时间、章节预缓存数量与并发，全部即时生效
 
 **排版**
 
@@ -61,12 +68,12 @@
 
 **规则与数据**
 
-- 替换净化：普通文本 / 正则、全局或仅当前书籍、实时预览、规则导入导出（JSON）
+- 替换净化：普通文本 / 正则、全局或仅当前书籍、实时预览、规则导入导出（JSON）；规则编译一次复用，后台执行不阻塞阅读
 - 目录规则：章节识别与标题修正，可排序、启停、恢复默认
 - 缓存管理：分类查看占用并安全清理，不触碰书籍与阅读数据
 - 外观：白天 / 深色 / 跟随系统，六种主题色全 App 联动
 
-所有数据保存在本机：书籍文件在 App 沙盒内，书架、书签、笔记与规则使用 SwiftData / UserDefaults 持久化，无任何网络请求。
+本地书籍的数据保存在本机：书籍文件在 App 沙盒内，书架、书签、笔记与规则使用 SwiftData / UserDefaults 持久化。在线书源功能需要访问对应书站网络。
 
 ## 技术栈
 
@@ -121,15 +128,23 @@ xcodebuild -project SwiftRead.xcodeproj -scheme SwiftRead \
 仓库内置 GitHub Actions 工作流（`.github/workflows/release.yml`）：推送 `v*` 形式的 tag 时，会在 macOS runner 上以 `CODE_SIGNING_ALLOWED=NO` 编译 Release 版本，把 `.app` 打成未签名 `.ipa` 并作为 Release 附件发布；也可以在 Actions 页面手动触发，仅下载构建产物。
 
 ```bash
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.0.7
+git push origin v1.0.7
 ```
 
-产物名为 `Lereader-1.0.1-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
+产物名为 `Lereader-1.0.7-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
 
 ## 版本
 
-当前版本 **1.0.1**（`MARKETING_VERSION = 1.0.1`，`CURRENT_PROJECT_VERSION = 2`）。
+当前版本 **1.0.7**（`MARKETING_VERSION = 1.0.7`，`CURRENT_PROJECT_VERSION = 8`）。
+
+主要更新（v1.0.2 → v1.0.7）：
+
+- 在线书源：书源导入与搜索、换源阅读、章节预缓存与排版预热
+- 高级设置：搜索 / 目录 / 正文并发与超时、章节预缓存策略
+- 全屏九宫格点击翻页区域（阅读设置 → 交互 → 翻页区域）
+- 阅读页目录按正文缓存状态灰显
+- 替换净化性能优化与缓存管理增强
 
 ## 说明
 
