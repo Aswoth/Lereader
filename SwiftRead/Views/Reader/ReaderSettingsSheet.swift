@@ -13,6 +13,7 @@ struct ReaderSettingsSheet: View {
     @State private var tab: SettingsTab = .typography
     @State private var commitTask: Task<Void, Never>?
     @State private var showFontImporter = false
+    @State private var showTapZoneEditor = false
     @State private var themeEditorRequest: ThemeEditorRequest?
     @State private var fontImportMessage: String?
     @ObservedObject private var fontRegistry = FontRegistry.shared
@@ -119,6 +120,10 @@ struct ReaderSettingsSheet: View {
             .presentationDetents([.height(460)])
             .presentationBackground(.regularMaterial)
             .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showTapZoneEditor) {
+            TapZoneEditorView(vm: vm, theme: vm.theme)
+                .environment(\.colorScheme, vm.theme.isDark ? .dark : .light)
         }
         .alert("提示", isPresented: Binding(get: { fontImportMessage != nil },
                                            set: { if !$0 { fontImportMessage = nil } })) {
@@ -1006,6 +1011,23 @@ struct ReaderSettingsSheet: View {
             }
 
             section("手势") {
+                Button {
+                    showTapZoneEditor = true
+                } label: {
+                    HStack {
+                        Text("翻页区域")
+                            .font(.system(size: 13))
+                        Spacer()
+                        Text(tapZoneSummary)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(vm.theme.secondaryColor)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(vm.theme.secondaryColor.opacity(0.6))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 toggleRow(title: "单手模式",
                           subtitle: "左右点击都翻到下一页，中间点击显隐菜单",
                           isOn: liveToggleBinding(\.oneHandMode))
@@ -1045,8 +1067,15 @@ struct ReaderSettingsSheet: View {
         }
     }
 
-    private func resetLabel(_ title: String) -> some View {
-        HStack(spacing: 6) {
+    /// 九宫格配置摘要：默认布局显示「左翻上/右翻下」，自定义后显示「自定义」。
+    private var tapZoneSummary: String {
+        let zones = vm.settings.tapZones
+        let d = TapZoneSettings.default
+        if zones == d { return "左上一页 · 右下一页" }
+        return "自定义"
+    }
+
+    private func resetLabel(_ title: String) -> some View {        HStack(spacing: 6) {
             Image(systemName: "arrow.counterclockwise")
             Text(title)
             Spacer()

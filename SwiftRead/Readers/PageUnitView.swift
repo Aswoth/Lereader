@@ -35,6 +35,17 @@ struct PageUnitView: View {
             ThemeBackgroundView(theme: theme)
                 .frame(width: containerSize.width, height: containerSize.height)
 
+            // 全屏九宫格点击层：正文左右留白、上下留白、页眉页脚外的空白区域
+            // 都由它接收点击并按 tapZones 配置执行翻页/菜单。
+            // 正文 UITextView 的 tap 与长按手势仍在正文区域优先生效（cancelsTouchesInView=false，
+            // 正文内有选区时直接消费点击），这层只兜底「正文以外的所有位置」。
+            Color.clear
+                .frame(width: containerSize.width, height: containerSize.height)
+                .contentShape(Rectangle())
+                .onTapGesture { location in
+                    handleBackgroundTap(at: location)
+                }
+
             VStack(spacing: 0) {
                 if headerHeight > 0 {
                     headerBar
@@ -76,6 +87,28 @@ struct PageUnitView: View {
             .padding(.top, contentInsets.top)
             .padding(.bottom, contentInsets.bottom)
             .frame(width: containerSize.width, height: containerSize.height)
+        }
+    }
+
+    // MARK: - 九宫格点击
+
+    /// 空白区域点击：坐标换算成九宫格区域，查配置执行对应动作。
+    ///
+    /// 页眉/页脚条自身的 onTapGesture 优先消费（工具栏显隐语义保留）；
+    /// 走到这里说明点击落在页眉页脚以外或其行内的空白处。
+    private func handleBackgroundTap(at location: CGPoint) {
+        let ratioX = min(max(location.x / max(containerSize.width, 1), 0), 0.999)
+        let ratioY = min(max(location.y / max(containerSize.height, 1), 0), 0.999)
+        let zone = settings.tapZones.zone(at: ratioX, ratioY: ratioY)
+        switch settings.tapZones.action(for: zone) {
+        case .previous:
+            onTap(CGPoint(x: 0, y: containerSize.height / 2), containerSize)
+        case .next:
+            onTap(CGPoint(x: containerSize.width, y: containerSize.height / 2), containerSize)
+        case .menu:
+            onChromeTap()
+        case .none2:
+            break
         }
     }
 

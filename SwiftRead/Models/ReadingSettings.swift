@@ -369,6 +369,9 @@ struct ReadingSettings: Codable, Equatable, Sendable {
     /// 选择菜单中的查词典入口。
     var dictionaryEnabled: Bool = true
 
+    /// 全屏九宫格点击翻页区域配置（中间固定菜单）。
+    var tapZones: TapZoneSettings = TapZoneSettings.default
+
     var showHeader: Bool = true
     var showFooter: Bool = true
     var showPageNumber: Bool = true
@@ -409,6 +412,7 @@ struct ReadingSettings: Codable, Equatable, Sendable {
         case alignment, justifyEnabled
         case transitionType, readingMode, themeID, oneHandMode
         case textSelectionEnabled, dictionaryEnabled
+        case tapZones
         case showHeader, showFooter, showPageNumber, showChapterTitle
         case headerLeft, headerCenter, headerRight
         case footerLeft, footerCenter, footerRight
@@ -452,6 +456,7 @@ struct ReadingSettings: Codable, Equatable, Sendable {
         oneHandMode = try c.decodeIfPresent(Bool.self, forKey: .oneHandMode) ?? false
         textSelectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .textSelectionEnabled) ?? true
         dictionaryEnabled = try c.decodeIfPresent(Bool.self, forKey: .dictionaryEnabled) ?? true
+        tapZones = try c.decodeIfPresent(TapZoneSettings.self, forKey: .tapZones) ?? .default
 
         showHeader = try c.decodeIfPresent(Bool.self, forKey: .showHeader) ?? true
         showFooter = try c.decodeIfPresent(Bool.self, forKey: .showFooter) ?? true

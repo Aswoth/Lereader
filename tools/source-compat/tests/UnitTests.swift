@@ -3789,6 +3789,54 @@ struct UnitTests {
               LegadoRuleEngine.jsBody("<js>list.join('')</js>ul li a") ?? "",
               "list.join('')")
 
+        // MARK: - 九宫格翻页区域
+
+        do throws {
+            let d = TapZoneSettings.default
+            // 默认布局：左侧上一页、右侧下一页、上下中下一页、中间菜单。
+            check("默认左上一页", d.action(for: .topLeft).rawValue, "上一页")
+            check("默认左中上一页", d.action(for: .middleLeft).rawValue, "上一页")
+            check("默认左下上一页", d.action(for: .bottomLeft).rawValue, "上一页")
+            check("默认右中下一页", d.action(for: .middleRight).rawValue, "下一页")
+            check("默认上中下一页", d.action(for: .topCenter).rawValue, "下一页")
+            check("默认下中下一页", d.action(for: .bottomCenter).rawValue, "下一页")
+            check("中间固定菜单", d.action(for: .center).rawValue, "菜单")
+
+            // 坐标映射：3×3 均分，边界比例归属下一列/行。
+            check("映射左上", d.zone(at: 0.1, ratioY: 0.1).rawValue, "topLeft")
+            check("映射正中", d.zone(at: 0.5, ratioY: 0.5).rawValue, "center")
+            check("映射右下", d.zone(at: 0.9, ratioY: 0.9).rawValue, "bottomRight")
+            check("映射边界 1/3 归中列", d.zone(at: 1.0 / 3.0, ratioY: 0.1).rawValue, "topCenter")
+            check("映射边界 2/3 归右列", d.zone(at: 2.0 / 3.0, ratioY: 0.5).rawValue, "middleRight")
+            check("映射 0 值", d.zone(at: 0, ratioY: 0).rawValue, "topLeft")
+
+            // 编辑：center 不可改。
+            var edited = d
+            edited.set(.menu, for: .topRight)
+            edited.set(.none2, for: .bottomLeft)
+            edited.set(.next, for: .center)
+            check("编辑 topRight 生效", edited.action(for: .topRight).rawValue, "菜单")
+            check("编辑 bottomLeft 生效", edited.action(for: .bottomLeft).rawValue, "无操作")
+            check("center 不可修改", edited.action(for: .center).rawValue, "菜单")
+            check("其他区域不受影响", edited.action(for: .middleLeft).rawValue, "上一页")
+
+            // Codable roundtrip + 缺键兼容（旧配置无 tapZones 字段）。
+            let encoder = JSONEncoder()
+            let decoder = JSONDecoder()
+            let data = try JSONEncoder().encode(edited)
+            let restored = try JSONDecoder().decode(TapZoneSettings.self, from: data)
+            check("Codable roundtrip topRight", restored.action(for: .topRight).rawValue, "菜单")
+            check("Codable roundtrip bottomLeft", restored.action(for: .bottomLeft).rawValue, "无操作")
+
+            // 缺失全部键 → 全部回落默认。
+            let emptyJSON = Data("{}".utf8)
+            let legacy = try decoder.decode(TapZoneSettings.self, from: emptyJSON)
+            check("缺键回落默认 topLeft", legacy.action(for: .topLeft).rawValue, "上一页")
+            check("缺键回落默认 bottomRight", legacy.action(for: .bottomRight).rawValue, "下一页")
+        } catch {
+            check("九宫格 Codable 测试异常", String(describing: error), "无")
+        }
+
         // MARK: - 高级设置：性能配置模型与存储
 
         do {

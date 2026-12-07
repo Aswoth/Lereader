@@ -270,28 +270,38 @@ struct ReaderPagedView: View {
         }
     }
 
+    /// 点击翻页路由：坐标统一换算成容器内比例，再按九宫格配置执行。
+    ///
+    /// 正文 UITextView 的 tap 传来的 point 是 textView 内坐标；背景层传来的
+    /// 是容器坐标。这里把两种坐标都归一化到容器比例后查 tapZones 配置，
+    /// 保证正文与空白区域使用同一套九宫格语义（单手模式继续覆盖默认布局）。
     private func handleTap(_ point: CGPoint, size: CGSize) {
         guard !selectingText else { return }
         if vm.showChrome {
             toggleChrome()
             return
         }
-        let ratio = point.x / max(size.width, 1)
-        if vm.settings.oneHandMode {
-            // 单手模式：左右区域都翻到下一页，仅中间区域显隐菜单。
-            if ratio < 0.30 || ratio > 0.70 {
-                animateTurn(.forward)
-            } else {
-                toggleChrome()
-            }
-            return
-        }
-        if ratio < 0.28 {
-            animateTurn(.backward)
-        } else if ratio > 0.72 {
-            animateTurn(.forward)
+        // 正文 tap 的坐标以 textView 为原点：换算回容器坐标（textView 居中 + 边距）。
+        let containerPoint: CGPoint
+        if size.width == availableSize.width {
+            containerPoint = point
         } else {
+            let offsetX = (availableSize.width - size.width) / 2
+            let offsetY = (availableSize.height - size.height) / 2
+            containerPoint = CGPoint(x: point.x + offsetX, y: point.y + offsetY)
+        }
+        let ratioX = containerPoint.x / max(availableSize.width, 1)
+        let ratioY = containerPoint.y / max(availableSize.height, 1)
+        let zone = vm.settings.tapZones.zone(at: ratioX, ratioY: ratioY)
+        switch vm.settings.tapZones.action(for: zone) {
+        case .previous:
+            animateTurn(.backward)
+        case .next:
+            animateTurn(.forward)
+        case .menu:
             toggleChrome()
+        case .none2:
+            break
         }
     }
 
