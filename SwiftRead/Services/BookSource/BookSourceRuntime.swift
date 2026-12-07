@@ -12,7 +12,9 @@ final class BookSourceRuntime {
 
     private let lock = NSLock()
     private var activeTasks = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var contentWaiters: [CheckedContinuation<Void, Never>] = []
+    /// 预缓存等待者单独排队：正文请求永远排在预缓存之前（阅读优先）。
+    private var preloadWaiters: [CheckedContinuation<Void, Never>] = []
 
     // MARK: - 参数（高级设置拆分后的语义）
 
@@ -63,7 +65,9 @@ final class BookSourceRuntime {
     ///
     /// 搜索任务都从这里进出，保证「搜索并发数」是真的上限，而不是每个页面各自开池。
     func withSearchSlot<T>(_ operation: () async throws -> T) async throws -> T {
-        try await withSlot(operation)
+        await acquire(priority: .content)
+        defer { release() }
+        return try await operation()
     }
 
     /// 在正文并发上限内执行一段异步工作。
@@ -71,12 +75,16 @@ final class BookSourceRuntime {
     /// 当前章节加载与预缓存共用这份预算；预缓存走 `withPreloadSlot`，
     /// 排在正文等待者之后，保证当前阅读优先。
     func withContentSlot<T>(_ operation: () async throws -> T) async throws -> T {
-        try await withSlot(operation)
+        await acquire(priority: .content)
+        defer { release() }
+        return try await operation()
     }
 
-    /// 预缓存专用入口：与正文共享闸门，但让位给阅读等待者。
+    /// 预缓存专用入口：与正文共享闸门，但让位给正文等待者。
     func withPreloadSlot<T>(_ operation: () async throws -> T) async throws -> T {
-        try await withSlot(operation)
+        await acquire(priority: .preload)
+        defer { release() }
+        return try await operation()
     }
 
     /// 单书源目录请求（分页目录等独立请求）的并发执行。
@@ -84,16 +92,20 @@ final class BookSourceRuntime {
     /// 目录的分页顺序在 `BookSourceService` 的串行队列里保证，这里的并发只用于
     /// 批量场景下多个互相独立的目录请求（如检测页逐源检测、换源匹配）。
     func withCatalogSlot<T>(_ operation: () async throws -> T) async throws -> T {
-        try await withSlot(operation)
-    }
-
-    private func withSlot<T>(_ operation: () async throws -> T) async throws -> T {
-        await acquire()
+        await acquire(priority: .content)
         defer { release() }
         return try await operation()
     }
 
-    private func acquire() async {
+    private enum SlotPriority { case content, preload }
+
+    private func withSlot<T>(_ operation: () async throws -> T) async throws -> T {
+        await acquire(priority: .content)
+        defer { release() }
+        return try await operation()
+    }
+
+    private func acquire(priority: SlotPriority) async {
         lock.lock()
         if activeTasks < contentConcurrency {
             activeTasks += 1
@@ -108,7 +120,12 @@ final class BookSourceRuntime {
                 lock.unlock()
                 continuation.resume()
             } else {
-                waiters.append(continuation)
+                // 正文请求排在预缓存前面：释放名额时优先唤醒正文等待者，
+                // 保证「当前阅读 > 预缓存」的优先级语义。
+                switch priority {
+                case .content: contentWaiters.append(continuation)
+                case .preload: preloadWaiters.append(continuation)
+                }
                 lock.unlock()
             }
         }
@@ -116,10 +133,16 @@ final class BookSourceRuntime {
 
     private func release() {
         lock.lock()
-        if let next = waiters.first {
-            waiters.removeFirst()
+        if let next = contentWaiters.first {
+            contentWaiters.removeFirst()
             lock.unlock()
             // 名额直接移交给等待者，activeTasks 不变。
+            next.resume()
+            return
+        }
+        if let next = preloadWaiters.first {
+            preloadWaiters.removeFirst()
+            lock.unlock()
             next.resume()
             return
         }

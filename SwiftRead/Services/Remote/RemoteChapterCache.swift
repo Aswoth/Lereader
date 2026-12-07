@@ -157,6 +157,35 @@ actor RemoteChapterCache {
         return Self.readCache(file, ttl: ttl) != nil
     }
 
+    /// 批量查询章节缓存状态（目录灰显用）。
+    ///
+    /// 内存命中直接判定；磁盘路径只读文件属性（修改时间 + 非空），
+    /// 不做全文读取，几百章目录也不会卡。
+    func cachedStates(chapters: [RemoteChapter], link: RemoteBookLink, indexes: [Int]) -> [Int: Bool] {
+        var result: [Int: Bool] = [:]
+        let folder = Self.bookFolder(link: link)
+        for index in indexes {
+            guard chapters.indices.contains(index) else { continue }
+            let key = Self.cacheKey(chapter: chapters[index], link: link)
+            if let entry = memory[key], Date().timeIntervalSince(entry.date) < ttl {
+                result[index] = true
+                continue
+            }
+            let file = directory
+                .appendingPathComponent(folder, isDirectory: true)
+                .appendingPathComponent(Self.fileName(chapterID: chapters[index].id, link: link))
+            if let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
+               let modified = attributes[.modificationDate] as? Date,
+               Date().timeIntervalSince(modified) < ttl,
+               let size = attributes[.size] as? Int, size > 0 {
+                result[index] = true
+            } else {
+                result[index] = false
+            }
+        }
+        return result
+    }
+
     /// 清空全部章节缓存（缓存管理页调用）：磁盘整目录删除 + 内存清空。
     /// 写缓存的 `writeCache` 会按需重建目录，清理后阅读器重新下载即可。
     func clearAll() {

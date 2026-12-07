@@ -16,8 +16,9 @@ final class RemoteBookDocument: BookDocument {
     private let remoteChapters: [RemoteChapter]
     private let cache: RemoteChapterCache
     private var textPurifier: (@Sendable (String) -> String)?
-    /// 已构建的章节内容（含标题开关两个版本），只保留最近若干章。
-    private var contentCache: [String: ChapterContent] = [:]
+    /// 已净化的章节纯文本缓存（键=章节索引，与标题开关无关）。
+    /// 标题版本在构建 ChapterContent 时才分叉（构建成本低，净化是重活只做一次）。
+    private var purifiedTextCache: [Int: String] = [:]
 
     var totalCharacters: Int {
         chapters.reduce(0) { $0 + max($1.charCount, 0) }
@@ -83,8 +84,21 @@ final class RemoteBookDocument: BookDocument {
         guard remoteChapters.indices.contains(chapterIndex) else {
             throw RemoteReadError.chapterMissing
         }
-        let cacheKey = "\(chapterIndex)-\(includeChapterTitle ? 1 : 0)"
-        if let cached = contentCache[cacheKey] { return cached }
+        let text = try await purifiedText(of: chapterIndex)
+        // 构建（含标题开关分叉）是轻量工作；净化才是重活，只做一次。
+        let content = RemoteChapterMapper.content(chapterIndex: chapterIndex,
+                                                  title: remoteChapters[chapterIndex].name,
+                                                  text: text,
+                                                  includeChapterTitle: includeChapterTitle)
+        return content
+    }
+
+    /// 章节的净化后纯文本（缓存键 = 章节索引，与标题开关无关）。
+    ///
+    /// 净化规则数增加时这是最大的重复开销来源：之前键是「章节 × 标题开关」，
+    /// 同一章在用户切换标题显示后会整个重新净化一遍。现在净化结果只存一份。
+    func purifiedText(of chapterIndex: Int) async throws -> String {
+        if let cached = purifiedTextCache[chapterIndex] { return cached }
 
         let remote = remoteChapters[chapterIndex]
         let cachedText = try await cache.text(for: remote, link: link)
@@ -114,19 +128,15 @@ final class RemoteBookDocument: BookDocument {
             throw RemoteReadError.lowQuality(score: quality.score, characters: quality.characters)
         }
 
-        let content = RemoteChapterMapper.content(chapterIndex: chapterIndex,
-                                                  title: remote.name,
-                                                  text: text,
-                                                  includeChapterTitle: includeChapterTitle)
-        if contentCache.count > 12 { contentCache.removeAll() }
-        contentCache[cacheKey] = content
-        return content
+        if purifiedTextCache.count > 20 { purifiedTextCache.removeAll() }
+        purifiedTextCache[chapterIndex] = text
+        return text
     }
 
     func setTextPurifier(_ purifier: ((String) -> String)?) {
         textPurifier = purifier
-        // 正文缓存是「净化后构建」的结果，规则变化必须重新构建。
-        contentCache.removeAll()
+        // 净化结果随规则变化整体失效，必须从原始缓存重新净化。
+        purifiedTextCache.removeAll()
     }
 
     // MARK: - 章节预缓存
@@ -153,6 +163,26 @@ final class RemoteBookDocument: BookDocument {
             // 预缓存失败不提示、不影响阅读；缓存层本身也会拒绝空正文落盘。
             return false
         }
+    }
+
+    /// 预热一章：正文已缓存时，提前执行净化并返回净化后的纯文本，
+    /// 供阅读器提前完成排版分页。未缓存或净化失败返回 nil。
+    ///
+    /// 净化结果不回写正文缓存（关掉净化要能还原），只作为预热产物交给调用方缓存。
+    func purifiedPreview(_ index: Int) async -> String? {
+        guard remoteChapters.indices.contains(index), let textPurifier else { return nil }
+        do {
+            let raw = try await cache.text(for: remoteChapters[index], link: link)
+            let decoded = HTMLEntity.containsKnownEntity(raw) ? HTMLEntity.decode(raw) : raw
+            return await Task.detached(priority: .utility) { textPurifier(decoded) }.value
+        } catch {
+            return nil
+        }
+    }
+
+    /// 批量查询章节正文缓存状态（目录灰显用）。
+    func chapterCacheStates(for indexes: [Int]) async -> [Int: Bool] {
+        await cache.cachedStates(chapters: remoteChapters, link: link, indexes: indexes)
     }
 
     // MARK: - 章节定位

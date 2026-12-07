@@ -96,6 +96,16 @@ final class ReaderViewModel: ObservableObject {
     /// 章节预缓存任务：换源/关书/设置变化时整批取消；generation 防止旧书籍任务回写。
     private var preloadTasks: [Int: Task<Void, Never>] = [:]
     private var preloadGeneration = 0
+    /// 已确认正文缓存的章节集合（目录灰显用）。预缓存/当前章加载成功后增量更新。
+    @Published private(set) var cachedChapterIndexes: Set<Int> = []
+    /// 排版预热产物（净化后的完整章节内容 + styled + 分页范围），翻章时优先复用。
+    /// 键带章节索引；换源/关书时随 preloadGeneration 一起清空。
+    private struct WarmedChapter {
+        let content: ChapterContent
+        let styled: NSAttributedString
+        let ranges: [NSRange]
+    }
+    private var warmedLayouts: [Int: WarmedChapter] = [:]
     private var toastTask: Task<Void, Never>?
     private var chapterTasks: [Int: Task<Bool, Never>] = [:]
     /// 排版代次：跳章/重排会自增，旧的后台排版结果不会覆盖新的阅读位置。
@@ -451,7 +461,21 @@ final class ReaderViewModel: ObservableObject {
 
         chapterStates[index] = .layingOut
         if index == currentChapter { chapterErrorText = nil }
+        // 预缓存排版预热命中：直接复用预热产物，零网络零排版等待。
+        if let warmed = warmedLayouts[index], !warmed.ranges.isEmpty {
+            warmedLayouts[index] = nil
+            contents[index] = warmed.content
+            styledContents[index] = warmed.styled
+            pageRanges[index] = warmed.ranges
+            chapterStates[index] = .completed
+            cachedChapterIndexes.insert(index)
+            if index == currentChapter { chapterErrorText = nil }
+            return true
+        }
         let task = Task { [weak self] () -> Bool in
+            // 排版走 TextKit（Paginator 标注 @MainActor 保守隔离），在主 Task 里执行；
+            // 重活（网络取正文、净化）已在 document.content(of:) 内部后台化，
+            // 这里主线程只承担排版 + 内存字典写入，耗时可控。
             guard let self, let document = self.document else { return false }
             do {
                 let content = try await document.content(of: index,
@@ -475,6 +499,7 @@ final class ReaderViewModel: ObservableObject {
                                                     chapter: index,
                                                     ranges: ranges)
                 self.chapterStates[index] = saved ? .completed : .failed
+                if saved { self.cachedChapterIndexes.insert(index) }
                 if index == self.currentChapter { self.chapterErrorText = nil }
                 return true
             } catch is CancellationError {
@@ -514,8 +539,12 @@ final class ReaderViewModel: ObservableObject {
     }
 
     /// 限制内存中保留的章节数量，避免连续翻页无限累积。
+    ///
+    /// 窗口 ±4 章：翻回去的章节命中内存缓存时直接复用净化与排版结果；
+    /// 窗口外章节回落到 ChapterLayoutStore 分页缓存（净化结果仍需重算，
+    /// 但远程书正文缓存命中，成本可控）。
     private func trimCaches(around chapter: Int) {
-        let keep = Set((chapter - 2)...(chapter + 2))
+        let keep = Set((chapter - 4)...(chapter + 4))
         contents = contents.filter { keep.contains($0.key) }
         styledContents = styledContents.filter { keep.contains($0.key) }
         pageRanges = pageRanges.filter { keep.contains($0.key) }
@@ -737,11 +766,13 @@ final class ReaderViewModel: ObservableObject {
 
     // MARK: - 章节预缓存
 
-    /// 按「高级设置 → 章节预缓存」的策略，把当前章之后的章节正文提前取回缓存。
+    /// 按「高级设置 → 章节预缓存」的策略，把当前章之后的章节正文提前取回缓存，
+    /// 并在取回后立即完成净化与排版预热（styled + 分页范围落盘），
+    /// 用户翻到时 `prepareChapter` 直接命中内存缓存，零等待显示。
     ///
     /// - 当前章永远由 `prepareChapter` 加载，优先级高于预缓存（预缓存走
-    ///   `withPreloadSlot`，与正文共享并发预算且让位给阅读等待者）；
-    /// - 已有缓存的章节直接跳过，不重复请求；
+    ///   `withPreloadSlot`，正文请求在共享闸门里排在预缓存之前）；
+    /// - 已有排版的章节直接跳过，不重复请求也不重复排版；
     /// - 翻章/换源/关书时 `cancelChapterPreload` 取消失效任务，只预缓存当前章之后的
     ///   `preloadCount` 章窗口，不会扩张到整本书；
     /// - 失败静默：预缓存任务失败不影响阅读，正常翻到该章时会按原链路重试。
@@ -751,9 +782,10 @@ final class ReaderViewModel: ObservableObject {
         guard runtime.preloadEnabled else { return }
         let count = runtime.chapterPreload
         guard count > 0 else { return }
-        // 并发数也在设置里（1～3），但任务统一排队进共享正文闸门，
-        // 由 `withPreloadSlot` 与正文请求一起受限，不会超过正文并发上限。
         let generation = preloadGeneration
+        let pageSize = self.pageSize
+        let settings = self.settings
+        let signature = self.layoutCacheSignature
         let startIndex = currentChapter + 1
         let endIndex = min(currentChapter + count, chapters.count - 1)
         guard startIndex <= endIndex, let document else { return }
@@ -763,16 +795,77 @@ final class ReaderViewModel: ObservableObject {
             for index in startIndex...endIndex {
                 guard generation == self.preloadGeneration,
                       runtime.preloadEnabled, count > 0 else { return }
+                // 已有排版结果的章节无需预热。
+                if self.pageRangesForPrepared(index) != nil { continue }
                 let cached = await document.hasChapterCache(index)
                 guard generation == self.preloadGeneration else { return }
-                guard !cached else { continue }
-                let task = Task { [weak self] in
-                    _ = await document.preloadChapter(index)
+                if cached {
+                    self.cachedChapterIndexes.insert(index)
+                } else {
+                    let task = Task { [weak self] in
+                        _ = await document.preloadChapter(index)
+                    }
+                    self.preloadTasks[index] = task
+                    await task.value
+                    self.preloadTasks[index] = nil
+                    guard generation == self.preloadGeneration else { return }
+                    self.cachedChapterIndexes.insert(index)
                 }
-                self.preloadTasks[index] = task
-                await task.value
-                self.preloadTasks[index] = nil
+                // 正文已就位：后台净化 + 排版预热，翻章时直接命中。
+                self.warmLayout(for: index,
+                                document: document,
+                                pageSize: pageSize,
+                                settings: settings,
+                                signature: signature,
+                                generation: generation)
             }
+        }
+    }
+
+    /// 目录打开时批量刷新缓存状态（不阻塞：actor 内只读文件属性）。
+    func refreshTOCCacheStates() async {
+        guard let document else { return }
+        let indexes = Array(0..<max(chapters.count, 0))
+        guard !indexes.isEmpty else { return }
+        var states = await document.chapterCacheStates(for: indexes)
+        // 本地书默认全 true（协议默认实现）；远程书以真实查询为准。
+        states[currentChapter] = true
+        cachedChapterIndexes = Set(states.filter { $0.value }.map(\.key))
+    }
+
+    /// 排版预热：把预缓存正文构建成 styled 内容并落盘分页范围。
+    /// 全部在后台执行，失败静默；generation 过期后结果直接丢弃，不会污染新章节。
+    private func warmLayout(for index: Int,
+                            document: BookDocument,
+                            pageSize: CGSize,
+                            settings: ReadingSettings,
+                            signature: String,
+                            generation: Int) {
+        guard pageSize.width > 1 else { return }
+        preloadTasks[index] = Task { [weak self] in
+            guard let preview = await document.purifiedPreview(index) else { return }
+            let title = await MainActor.run { self?.chapters[index].title ?? "" }
+            let content = RemoteChapterMapper.content(chapterIndex: index,
+                                                      title: title,
+                                                      text: preview,
+                                                      includeChapterTitle: self?.settings.showChapterTitle ?? true)
+            let styled = TypographyRenderer(settings: settings,
+                                            contentWidth: pageSize.width,
+                                            contentHeight: pageSize.height).styled(content.attributed)
+            let inset = await MainActor.run { self?.firstPageTopInset(for: index) ?? 0 }
+            let ranges = Paginator.pageRanges(for: styled,
+                                              pageSize: pageSize,
+                                              firstPageTopInset: inset)
+            guard !ranges.isEmpty else { return }
+            _ = ChapterLayoutStore.save(bookID: self?.book.id ?? UUID(),
+                                        signature: signature,
+                                        chapter: index,
+                                        ranges: ranges)
+            guard let self, generation == self.preloadGeneration else { return }
+            self.warmedLayouts[index] = WarmedChapter(content: content,
+                                                      styled: styled,
+                                                      ranges: ranges)
+            self.preloadTasks[index] = nil
         }
     }
 
@@ -781,6 +874,7 @@ final class ReaderViewModel: ObservableObject {
         preloadGeneration &+= 1
         for task in preloadTasks.values { task.cancel() }
         preloadTasks.removeAll()
+        warmedLayouts.removeAll()
     }
 
     private func buildNeighborSnapshots() async {

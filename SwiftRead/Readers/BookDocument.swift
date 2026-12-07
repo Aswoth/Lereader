@@ -33,6 +33,11 @@ protocol BookDocument: AnyObject {
     /// 章节预缓存能力：远程书实现，本地书（TXT/EPUB 全文已在本地）默认不支持。
     func preloadChapter(_ index: Int) async -> Bool
     func hasChapterCache(_ index: Int) async -> Bool
+    /// 预热：正文已缓存时提前净化，返回净化后文本供排版预热。不支持或未净化返回 nil。
+    func purifiedPreview(_ index: Int) async -> String?
+    /// 批量查询章节正文缓存状态（目录灰显用）。索引 -> 是否已缓存。
+    /// 实现方保证只做内存/文件属性读取，不做网络请求；本地书全部返回 true。
+    func chapterCacheStates(for indexes: [Int]) async -> [Int: Bool]
 }
 
 extension BookDocument {
@@ -46,4 +51,8 @@ extension BookDocument {
     func releaseFullScreenImages() {}
     func preloadChapter(_ index: Int) async -> Bool { false }
     func hasChapterCache(_ index: Int) async -> Bool { true }
+    func purifiedPreview(_ index: Int) async -> String? { nil }
+    func chapterCacheStates(for indexes: [Int]) async -> [Int: Bool] {
+        Dictionary(uniqueKeysWithValues: indexes.map { ($0, true) })
+    }
 }

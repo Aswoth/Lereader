@@ -40,28 +40,7 @@ struct TOCSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     ForEach(filteredItems) { item in
-                        Button {
-                            onSelect(item)
-                        } label: {
-                            HStack(spacing: 8) {
-                                if item.chapterIndex == vm.currentChapter {
-                                    Capsule()
-                                        .fill(theme.accent)
-                                        .frame(width: 3, height: 14)
-                                }
-                                Text(item.title)
-                                    .font(.system(size: 14, weight: item.chapterIndex == vm.currentChapter ? .semibold : .regular))
-                                    .foregroundStyle(item.chapterIndex == vm.currentChapter ? theme.accent : .primary)
-                                    .lineLimit(2)
-                                    .padding(.leading, CGFloat(min(item.level, 3)) * 14)
-                                Spacer()
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(item.chapterIndex == vm.currentChapter
-                                           ? theme.accent.opacity(0.08)
-                                           : Color.clear)
+                        tocRow(item)
                     }
                 }
                 .listStyle(.plain)
@@ -69,7 +48,10 @@ struct TOCSheet: View {
                             placement: .navigationBarDrawer(displayMode: .always),
                             prompt: "搜索章节")
                 .autocorrectionDisabled()
-                .onAppear { locateCurrentChapter(proxy) }
+                .onAppear {
+                    locateCurrentChapter(proxy)
+                    Task { await vm.refreshTOCCacheStates() }
+                }
                 // 章节列表异步补全（在线书动态加载）后，目录数据到位时再定位一次。
                 .onChange(of: items.count) { _, _ in
                     locateCurrentChapter(proxy)
@@ -82,6 +64,34 @@ struct TOCSheet: View {
             .navigationTitle("目录")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    /// 单行目录项。未缓存正文的章节用次级灰显示，当前章保持选中样式优先。
+    @ViewBuilder
+    private func tocRow(_ item: TOCItem) -> some View {
+        let isCurrent = item.chapterIndex == vm.currentChapter
+        // 本地书 / 缓存状态未知的章节视为已缓存；只有明确查到「无正文缓存」才置灰。
+        let cached = item.chapterIndex == nil || vm.cachedChapterIndexes.contains(item.chapterIndex!)
+        Button {
+            onSelect(item)
+        } label: {
+            HStack(spacing: 8) {
+                if isCurrent {
+                    Capsule()
+                        .fill(theme.accent)
+                        .frame(width: 3, height: 14)
+                }
+                Text(item.title)
+                    .font(.system(size: 14, weight: isCurrent ? .semibold : .regular))
+                    .foregroundStyle(isCurrent ? theme.accent : (cached ? .primary : .secondary))
+                    .lineLimit(2)
+                    .padding(.leading, CGFloat(min(item.level, 3)) * 14)
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(isCurrent ? theme.accent.opacity(0.08) : Color.clear)
     }
 
     /// 把目录滚动到当前阅读章节，并尽量停在可视区域中间。
