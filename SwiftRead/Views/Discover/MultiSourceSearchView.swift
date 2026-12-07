@@ -132,19 +132,23 @@ struct MultiSourceSearchView: View {
     private var statusSection: some View {
         switch vm.phase {
         case .idle:
-            Section {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(isLocked
-                         ? "只搜索《\(lockedSource?.name ?? "")》"
-                         : "将同时搜索 \(searchableSources.count) 个已启用书源")
-                        .font(.system(size: 13, weight: .medium))
-                    if lockedSourceDisabled {
-                        Text("当前书源已停用，搜索已停止。返回后重新启用再试。")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color.orange)
+            // 单源模式顶部已有「仅搜索书源」横幅，这里不再重复说明；
+            // 只在多源模式展示搜索范围，以及书源被停用时的必要警告。
+            if !isLocked || lockedSourceDisabled {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !isLocked {
+                            Text("将同时搜索 \(searchableSources.count) 个已启用书源")
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        if lockedSourceDisabled {
+                            Text("当前书源已停用，搜索已停止。返回后重新启用再试。")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color.orange)
+                        }
                     }
+                    .padding(.vertical, 6)
                 }
-                .padding(.vertical, 6)
             }
         case .searching:
             Section {
