@@ -138,11 +138,11 @@ struct MultiSourceSearchView: View {
                          ? "只搜索《\(lockedSource?.name ?? "")》"
                          : "将同时搜索 \(searchableSources.count) 个已启用书源")
                         .font(.system(size: 13, weight: .medium))
-                    Text(lockedSourceDisabled
-                         ? "当前书源已停用，搜索已停止。返回后重新启用再试。"
-                         : "输入书名或作者后按键盘上的「搜索」。结果会标注来源书源，同名书不会合并。")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(lockedSourceDisabled ? Color.orange : Color.secondary)
+                    if lockedSourceDisabled {
+                        Text("当前书源已停用，搜索已停止。返回后重新启用再试。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color.orange)
+                    }
                 }
                 .padding(.vertical, 6)
             }
