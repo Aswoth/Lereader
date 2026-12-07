@@ -362,8 +362,6 @@ struct ReadingSettings: Codable, Equatable, Sendable {
     var readingMode: ReadingMode = .paged
     var themeID: String = "sepia"
 
-    /// 单手模式：左右点击均翻到下一页，中间点击显隐菜单。
-    var oneHandMode: Bool = false
     /// 长按文本选择开关。
     var textSelectionEnabled: Bool = true
     /// 选择菜单中的查词典入口。
@@ -410,7 +408,7 @@ struct ReadingSettings: Codable, Equatable, Sendable {
         case lineSpacing, letterSpacing, paragraphSpacing, paragraphSpacingBefore, firstLineIndent
         case leftMargin, rightMargin, topMargin, bottomMargin, horizontalMargin, verticalMargin
         case alignment, justifyEnabled
-        case transitionType, readingMode, themeID, oneHandMode
+        case transitionType, readingMode, themeID
         case textSelectionEnabled, dictionaryEnabled
         case tapZones
         case showHeader, showFooter, showPageNumber, showChapterTitle
@@ -453,7 +451,6 @@ struct ReadingSettings: Codable, Equatable, Sendable {
         transitionType = try c.decodeIfPresent(PageTransitionType.self, forKey: .transitionType) ?? .curl
         readingMode = try c.decodeIfPresent(ReadingMode.self, forKey: .readingMode) ?? .paged
         themeID = try c.decodeIfPresent(String.self, forKey: .themeID) ?? "sepia"
-        oneHandMode = try c.decodeIfPresent(Bool.self, forKey: .oneHandMode) ?? false
         textSelectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .textSelectionEnabled) ?? true
         dictionaryEnabled = try c.decodeIfPresent(Bool.self, forKey: .dictionaryEnabled) ?? true
         tapZones = try c.decodeIfPresent(TapZoneSettings.self, forKey: .tapZones) ?? .default

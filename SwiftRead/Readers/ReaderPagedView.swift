@@ -274,7 +274,7 @@ struct ReaderPagedView: View {
     ///
     /// 正文 UITextView 的 tap 传来的 point 是 textView 内坐标；背景层传来的
     /// 是容器坐标。这里把两种坐标都归一化到容器比例后查 tapZones 配置，
-    /// 保证正文与空白区域使用同一套九宫格语义（单手模式继续覆盖默认布局）。
+    /// 保证正文与空白区域使用同一套九宫格语义。
     private func handleTap(_ point: CGPoint, size: CGSize) {
         guard !selectingText else { return }
         if vm.showChrome {

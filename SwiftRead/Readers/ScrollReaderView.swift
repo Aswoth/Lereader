@@ -27,7 +27,6 @@ struct ScrollReaderView: View {
                                    version: "\(vm.currentChapter)-\(vm.settings.layoutSignature)-\(vm.theme.id)-\(vm.purificationVersion)",
                                    selectionEnabled: vm.settings.textSelectionEnabled,
                                    dictionaryEnabled: vm.settings.dictionaryEnabled,
-                                   oneHandMode: vm.settings.oneHandMode,
                                    onTap: toggleChrome,
                                    onImageTap: onImageTap,
                                    onPurify: onPurifyRequest,
@@ -70,7 +69,6 @@ private struct ScrollableTextView: UIViewRepresentable {
     let version: String
     let selectionEnabled: Bool
     let dictionaryEnabled: Bool
-    let oneHandMode: Bool
     let onTap: () -> Void
     let onImageTap: (ReaderImagePreview, CGRect) -> Void
     let onPurify: (String) -> Void
@@ -150,24 +148,7 @@ private struct ScrollableTextView: UIViewRepresentable {
                 parent.onImageTap(ReaderImagePreview(image: hit.image, source: hit.source), hit.rect)
                 return
             }
-            let ratio = location.x / max(textView.bounds.width, 1)
-            if parent.oneHandMode {
-                if ratio > 0.30, ratio < 0.70 {
-                    parent.onTap()
-                } else {
-                    scrollNextScreen(textView)
-                }
-            } else {
-                parent.onTap()
-            }
-        }
-
-        /// 单手模式：向下滚动一个可视区域，而不是跳到章节末尾。
-        private func scrollNextScreen(_ textView: UITextView) {
-            let maxOffset = max(0, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
-            let target = min(maxOffset, textView.contentOffset.y + textView.bounds.height * 0.86)
-            guard target > textView.contentOffset.y + 1 else { return }
-            textView.setContentOffset(CGPoint(x: 0, y: target), animated: true)
+            parent.onTap()
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

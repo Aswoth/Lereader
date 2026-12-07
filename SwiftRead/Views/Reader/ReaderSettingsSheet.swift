@@ -1028,9 +1028,6 @@ struct ReaderSettingsSheet: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                toggleRow(title: "单手模式",
-                          subtitle: "左右点击都翻到下一页，中间点击显隐菜单",
-                          isOn: liveToggleBinding(\.oneHandMode))
                 toggleRow(title: "自动隐藏工具栏", isOn: liveToggleBinding(\.autoHideToolbar))
                 toggleRow(title: "阅读时屏幕常亮", isOn: liveToggleBinding(\.keepScreenAwake))
                 toggleRow(title: "自动调节亮度", isOn: liveToggleBinding(\.brightnessFollowTheme))
