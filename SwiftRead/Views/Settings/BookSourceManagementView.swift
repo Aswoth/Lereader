@@ -137,7 +137,6 @@ struct BookSourceManagementView: View {
                                     let url = file.url
                                     Task {
                                         await importer.importFromFile(url: url)
-                                        file.cleanup()
                                     }
                                 },
                                 onCancel: { showFileImporter = false })

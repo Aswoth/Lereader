@@ -3,6 +3,7 @@ import SwiftData
 import UIKit
 import CryptoKit
 import UniformTypeIdentifiers
+import os.log
 
 struct ImportFailure: Identifiable {
     let id = UUID()
@@ -64,8 +65,12 @@ enum BookImporter {
                 } else {
                     report.reused.append(result.book)
                 }
+                Logger(subsystem: "com.swiftread.app", category: "Import")
+                    .info("import completed: \(url.lastPathComponent, privacy: .public)")
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                Logger(subsystem: "com.swiftread.app", category: "Import")
+                    .error("import failed (\(url.lastPathComponent, privacy: .public)): \(message, privacy: .public)")
                 report.failures.append(ImportFailure(fileName: url.lastPathComponent, message: message))
             }
             progress(url.lastPathComponent, Double(index + 1) / Double(total))
@@ -86,12 +91,22 @@ enum BookImporter {
     }
 
     private static func importSingle(url: URL, context: ModelContext) async throws -> (book: Book, isNew: Bool) {
+        // 暂存文件在应用沙盒内，security scope 通常返回 false；保留调用以兼容
+        // 外部打开（Open in）路径直接传入的外部 URL。
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
         let bookID = UUID()
         let baseTitle = url.deletingPathExtension().lastPathComponent
         let originalName = url.lastPathComponent
+        let importLog = Logger(subsystem: "com.swiftread.app", category: "Import")
+        importLog.info("parser input URL: \(url.path, privacy: .public)")
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            // 到这里说明暂存文件在解析前就消失了（生命周期问题），给出明确错误。
+            importLog.fault("parser input URL missing before parse")
+            throw BookDocumentError.corruptedFile("文件在导入前丢失（\(originalName)），请重试")
+        }
+        importLog.info("parser started")
 
         // 目录规则只在主线程读取一次，后台索引使用不可变快照。
         let matcher = HeadingMatcher.current()

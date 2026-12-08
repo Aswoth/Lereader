@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import os.log
 
 /// 统一导入服务：本地文件、系统分享、网络 URL、yuedu:// 深链最终都走这里。
 @MainActor
@@ -28,6 +29,14 @@ final class BookSourceImporter: ObservableObject {
         isWorking = true
         defer { isWorking = false }
 
+        let importLog = Logger(subsystem: "com.swiftread.app", category: "Import")
+        importLog.info("parser input URL: \(url.path, privacy: .public)")
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            importLog.fault("parser input URL missing before parse")
+            alert = ImportAlert(title: "导入失败", message: "文件在导入前丢失，请重试")
+            return
+        }
+
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
@@ -35,8 +44,10 @@ final class BookSourceImporter: ObservableObject {
             let data = try Data(contentsOf: url)
             let origin = url.lastPathComponent
             let parsed = try BookSourceParser.parse(data: data, origin: origin)
+            importLog.info("parser completed: \(parsed.sources.count, privacy: .public) source(s)")
             present(parsed)
         } catch {
+            importLog.error("import failed: \(error.localizedDescription, privacy: .public)")
             alert = ImportAlert(title: "导入失败", message: error.localizedDescription)
         }
     }

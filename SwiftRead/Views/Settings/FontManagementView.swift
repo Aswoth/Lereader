@@ -83,7 +83,6 @@ struct FontManagementView: View {
                                         message = fontRegistry.lastImportError
                                             ?? "字体导入失败，请确认文件为有效的 TTF/OTF 字体。"
                                     }
-                                    file.cleanup()
                                 },
                                 onCancel: { showImporter = false })
         }

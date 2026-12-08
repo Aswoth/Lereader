@@ -110,7 +110,6 @@ struct ReaderSettingsSheet: View {
                                         fontImportMessage = fontRegistry.lastImportError
                                             ?? "字体导入失败，请检查文件是否有效"
                                     }
-                                    file.cleanup()
                                 },
                                 onCancel: { showFontImporter = false })
         }

@@ -58,6 +58,7 @@ struct LibraryView: View {
             .searchable(text: $vm.searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索书名、作者")
             // 证书签名 IPA 下 SwiftUI fileImporter 选择文件后回调不触发，
             // 改用 UIKit 原生选择器；文件先复制进沙盒再交给导入服务。
+            // 暂存文件由选择器封装延迟清理，这里不能手动删（会与导入任务竞争）。
             .sheet(isPresented: $showUIKitImporter) {
                 UIKitDocumentPicker(types: UIKitDocumentPicker.supportedTypes(),
                                     allowMultiple: true,
@@ -65,7 +66,6 @@ struct LibraryView: View {
                                         showUIKitImporter = false
                                         let urls = files.map(\.url)
                                         Task { await vm.importFiles(urls, context: context) }
-                                        for file in files { file.cleanup() }
                                     },
                                     onCancel: { showUIKitImporter = false })
             }

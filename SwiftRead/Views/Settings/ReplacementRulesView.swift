@@ -112,7 +112,6 @@ struct ReplacementRulesView: View {
                                     showImporter = false
                                     guard let file = files.first else { return }
                                     importStaged(file)
-                                    file.cleanup()
                                 },
                                 onCancel: { showImporter = false })
         }
