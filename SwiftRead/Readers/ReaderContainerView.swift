@@ -248,6 +248,31 @@ struct ReaderContainerView: View {
                              })
                 .padding(.top, insets.top)
                 .padding(.bottom, insets.bottom)
+        } else if vm.settings.transitionType == .curl {
+            // 仿真翻页：系统 UIPageViewController.pageCurl（Apple Books 同源内核）。
+            // 拖动由系统手势负责（无需先唤起工具栏）；点按由页面宿主内的 tap
+            // 分发到九宫格，正文与空白区共用同一分发器。
+            PageCurlContainerView(vm: vm,
+                                  availableSize: size,
+                                  contentInsets: insets,
+                                  onNoteRequest: { range, text in
+                                      noteDraft = ReaderNoteDraft(range: range, text: text)
+                                  },
+                                  onPurifyRequest: { text in
+                                      purifyRequest = ReaderPurifyRequest(text: text)
+                                  },
+                                  onSelectionMenuRequest: { text, range, anchor, canAddNote in
+                                      presentSelectionMenu(text: text, range: range, anchor: anchor, canAddNote: canAddNote)
+                                  },
+                                  onSelectionMenuDismiss: {
+                                      if selectionMenu != nil { selectionMenu = nil }
+                                  },
+                                  onImageTap: { preview, _ in
+                                      presentImage(preview)
+                                  },
+                                  onTapAction: { point in
+                                      handleCurlTap(point, size: size)
+                                  })
         } else {
             ReaderPagedView(vm: vm, availableSize: size, contentInsets: insets, onNoteRequest: { range, text in
                 noteDraft = ReaderNoteDraft(range: range, text: text)
@@ -622,6 +647,30 @@ struct ReaderContainerView: View {
 
     private func toggleChrome() {
         withAnimation(.easeInOut(duration: 0.2)) { vm.showChrome.toggle() }
+    }
+
+    /// 仿真翻页的点按分发：容器坐标 → 九宫格区域 → 唯一动作。
+    ///
+    /// 工具栏可见时，点按钮由控件自身处理（宿主 tap 已排除 UIControl），
+    /// 其余位置统一切换显隐——保证「再次点中间隐藏工具栏」可用。
+    private func handleCurlTap(_ point: CGPoint, size: CGSize) {
+        if vm.showChrome {
+            toggleChrome()
+            return
+        }
+        let ratioX = min(max(point.x / max(size.width, 1), 0), 0.999)
+        let ratioY = min(max(point.y / max(size.height, 1), 0), 0.999)
+        let zone = vm.settings.tapZones.zone(at: ratioX, ratioY: ratioY)
+        switch vm.settings.tapZones.action(for: zone) {
+        case .previous:
+            Task { await vm.turnPage(forward: false) }
+        case .next:
+            Task { await vm.turnPage(forward: true) }
+        case .menu:
+            toggleChrome()
+        case .none2:
+            break
+        }
     }
 
     private func scheduleAutoHide(visible: Bool) {

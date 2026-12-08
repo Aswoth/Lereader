@@ -553,6 +553,24 @@ final class ReaderViewModel: ObservableObject {
 
     // MARK: - 页面构建
 
+    /// 查询任意章节任意页的快照（仿真翻页 UIPageViewController 数据源用）。
+    ///
+    /// 只读已准备好的章节（分页范围 + 正文 + 样式命中才返回），不发起网络、
+    /// 不触发排版——数据源绝不能阻塞主线程；相邻章节未就绪时返回 nil，
+    /// 翻页控制器会自然停在当前页边界。
+    func snapshot(forChapter chapter: Int, page: Int) -> PageSnapshot? {
+        guard chapters.indices.contains(chapter),
+              let ranges = pageRanges(for: chapter),
+              ranges.indices.contains(page) else { return nil }
+        return makeSnapshot(chapter: chapter, page: page, ranges: ranges)
+    }
+
+    /// 指定章节的分页数（未就绪返回 nil，不触发准备）。
+    func pageCount(forChapter chapter: Int) -> Int? {
+        guard chapters.indices.contains(chapter) else { return nil }
+        return pageRanges(for: chapter)?.count
+    }
+
     private func refreshCurrentPage() {
         guard let ranges = pageRanges(for: currentChapter), !ranges.isEmpty else {
             // 正在准备或排版失败：保留上一页内容，避免闪成空白页。
