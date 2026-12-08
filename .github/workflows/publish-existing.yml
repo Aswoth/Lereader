@@ -128,12 +128,17 @@ jobs:
             gh release delete "$TAG" --yes
             sleep 3
           fi
-          echo "创建 Release $TAG"
+          # 只有版本号最大的那份说明才标记为 latest：
+          # 补发旧版本时不能把 latest 抢走。
+          NEWEST_TAG="v$(ls docs/release-notes/*.md | sort -V | tail -1 | xargs basename | sed 's/\.md$//')"
+          LATEST_FLAG=""
+          [ "$TAG" = "$NEWEST_TAG" ] && LATEST_FLAG="--latest"
+          echo "创建 Release $TAG（latest: ${LATEST_FLAG:-否}，最新版本: $NEWEST_TAG）"
           gh release create "$TAG" \
             --verify-tag \
             --draft=false \
             --prerelease=false \
-            --latest \
+            $LATEST_FLAG \
             --title "闲阅 ${VERSION}" \
             --notes-file "$NOTES"
           echo "上传附件"
