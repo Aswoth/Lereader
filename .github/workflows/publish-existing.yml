@@ -15,9 +15,9 @@ on:
         required: false
         default: ''
       tag:
-        description: '发布到哪个 tag'
-        required: true
-        default: 'v1.0.0'
+        description: '发布到哪个 tag（手动触发时填写，例如 v1.0.8）'
+        required: false
+        default: ''
   push:
     branches: [main]
     paths:
@@ -45,7 +45,17 @@ jobs:
           set -euo pipefail
           RUN_ID="${{ inputs.run_id }}"
           TAG="${{ inputs.tag }}"
-          [ -n "$TAG" ] || TAG="v1.0.0"
+          # push 触发时 inputs 为空：从本次改动的发布说明文件名推导 tag，
+          # 绝不回落到固定默认值（曾经把 v1.0.0 的 Release 覆盖成新版本产物）。
+          if [ -z "$TAG" ]; then
+            TAG="$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" -- docs/release-notes \
+              | head -1 | sed -E 's#.*/([^/]+)\.md$#v\1#')"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "无法确定要发布的 tag（既没有输入，也没有改动发布说明）" >&2
+            exit 1
+          fi
+          echo "目标 tag: $TAG"
           if [ -z "$RUN_ID" ]; then
             RUN_ID="$(gh api \
               "repos/${{ github.repository }}/actions/workflows/release.yml/runs?status=success&per_page=1" \
