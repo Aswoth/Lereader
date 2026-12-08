@@ -14,7 +14,7 @@ struct LibraryView: View {
     /// 管理模式的全部选择状态（网格 / 列表共用一份）。
     @StateObject private var selection = LibrarySelectionModel()
     @State private var selectedBook: Book?
-    @State private var showImporter = false
+    @State private var showUIKitImporter = false
     @State private var deleteTarget: Book?
     @State private var renameTarget: Book?
     @State private var renameText = ""
@@ -33,9 +33,6 @@ struct LibraryView: View {
     private var selectedBooks: [Book] { books.filter { selection.selectedIDs.contains($0.id) } }
 
     private var accent: Color { Color(hex: appSettings.appAccentHex) }
-
-    /// 所有导入入口共用同一份文件类型声明。
-    private var allowedTypes: [UTType] { BookImporter.allowedContentTypes }
 
     var body: some View {
         NavigationStack {
@@ -59,15 +56,18 @@ struct LibraryView: View {
             // 固定为常显抽屉：`.automatic` 会在切回本 Tab 时沿用一个「已收起」的偏移量，
             // 表现为搜索栏消失、必须下拉才重新出现（TabView 复用 NavigationStack 时的已知行为）。
             .searchable(text: $vm.searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索书名、作者")
-            .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: allowedTypes,
-                          allowsMultipleSelection: true) { result in
-                switch result {
-                case .success(let urls):
-                    Task { await vm.importFiles(urls, context: context) }
-                case .failure(let error):
-                    vm.alertMessage = error.localizedDescription
-                }
+            // 证书签名 IPA 下 SwiftUI fileImporter 选择文件后回调不触发，
+            // 改用 UIKit 原生选择器；文件先复制进沙盒再交给导入服务。
+            .sheet(isPresented: $showUIKitImporter) {
+                UIKitDocumentPicker(types: UIKitDocumentPicker.supportedTypes(),
+                                    allowMultiple: true,
+                                    onPick: { files in
+                                        showUIKitImporter = false
+                                        let urls = files.map(\.url)
+                                        Task { await vm.importFiles(urls, context: context) }
+                                        for file in files { file.cleanup() }
+                                    },
+                                    onCancel: { showUIKitImporter = false })
             }
             .fullScreenCover(item: $selectedBook) { book in
                 ReaderContainerView(book: book)
@@ -676,9 +676,9 @@ struct LibraryView: View {
     // MARK: - 操作
 
     /// 唯一的导入入口：中间按钮与右上角菜单都调用它，
-    /// 复用同一个 fileImporter（同一套文件类型、校验、导入服务与持久化逻辑）。
+    /// 走 UIKit 选择器 + 沙盒复制 + 同一套导入服务。
     private func beginImport() {
-        showImporter = true
+        showUIKitImporter = true
     }
 
     private func open(_ book: Book) {

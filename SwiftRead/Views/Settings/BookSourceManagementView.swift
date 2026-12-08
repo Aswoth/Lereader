@@ -126,16 +126,21 @@ struct BookSourceManagementView: View {
                 batchActionBar
             }
         }
-        .fileImporter(isPresented: $showFileImporter,
-                      allowedContentTypes: [.json],
-                      allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                Task { await importer.importFromFile(url: url) }
-            case .failure(let error):
-                importer.alert = .init(title: "选择文件失败", message: error.localizedDescription)
-            }
+        // 证书签名 IPA 下 SwiftUI fileImporter 选择文件后回调不触发，
+        // 改用 UIKit 原生选择器；文件先复制进沙盒再交给导入服务。
+        .sheet(isPresented: $showFileImporter) {
+            UIKitDocumentPicker(types: [.json],
+                                allowMultiple: false,
+                                onPick: { files in
+                                    showFileImporter = false
+                                    guard let file = files.first else { return }
+                                    let url = file.url
+                                    Task {
+                                        await importer.importFromFile(url: url)
+                                        file.cleanup()
+                                    }
+                                },
+                                onCancel: { showFileImporter = false })
         }
         .sheet(isPresented: $showURLInput) {
             urlInputSheet

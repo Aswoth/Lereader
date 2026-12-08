@@ -86,31 +86,33 @@ struct ReaderSettingsSheet: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { flushCommit() }
         }
-        .fileImporter(isPresented: $showFontImporter,
-                      allowedContentTypes: fontContentTypes,
-                      allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                if fontRegistry.importFont(from: url) {
-                    if let entry = fontRegistry.fonts.last,
-                       let family = fontRegistry.family(for: entry),
-                       let face = fontRegistry.representativeFace(for: family) {
-                        vm.applySettings { settings in
-                            settings.fontID = .custom
-                            settings.customFontPostScriptName = face.postScriptName
-                        }
-                        fontImportMessage = "字体已导入并应用（\(family.weightSummary)）"
-                    } else {
-                        fontImportMessage = "字体已导入"
-                    }
-                } else {
-                    fontImportMessage = fontRegistry.lastImportError
-                        ?? "字体导入失败，请检查文件是否有效"
-                }
-            case .failure:
-                fontImportMessage = "无法读取字体文件"
-            }
+        // 证书签名 IPA 下 SwiftUI fileImporter 选择文件后回调不触发，
+        // 改用 UIKit 原生选择器；文件先复制进沙盒再交给字体注册器。
+        .sheet(isPresented: $showFontImporter) {
+            UIKitDocumentPicker(types: fontContentTypes,
+                                allowMultiple: false,
+                                onPick: { files in
+                                    showFontImporter = false
+                                    guard let file = files.first else { return }
+                                    if fontRegistry.importFont(from: file.url) {
+                                        if let entry = fontRegistry.fonts.last,
+                                           let family = fontRegistry.family(for: entry),
+                                           let face = fontRegistry.representativeFace(for: family) {
+                                            vm.applySettings { settings in
+                                                settings.fontID = .custom
+                                                settings.customFontPostScriptName = face.postScriptName
+                                            }
+                                            fontImportMessage = "字体已导入并应用（\(family.weightSummary)）"
+                                        } else {
+                                            fontImportMessage = "字体已导入"
+                                        }
+                                    } else {
+                                        fontImportMessage = fontRegistry.lastImportError
+                                            ?? "字体导入失败，请检查文件是否有效"
+                                    }
+                                    file.cleanup()
+                                },
+                                onCancel: { showFontImporter = false })
         }
         .sheet(item: $themeEditorRequest) { request in
             CustomThemeEditor(themeManager: themeManager, editing: request.theme) { theme in

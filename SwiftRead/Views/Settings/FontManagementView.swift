@@ -69,21 +69,23 @@ struct FontManagementView: View {
             }
         }
         .onAppear { fontRegistry.loadIfNeeded() }
-        .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: FontRegistry.importContentTypes,
-                      allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                if fontRegistry.importFont(from: url) {
-                    message = "字体已导入，可在阅读设置或本页设为默认阅读字体。"
-                } else {
-                    message = fontRegistry.lastImportError
-                        ?? "字体导入失败，请确认文件为有效的 TTF/OTF 字体。"
-                }
-            case .failure(let error):
-                message = "无法读取字体文件：\(error.localizedDescription)"
-            }
+        // 证书签名 IPA 下 SwiftUI fileImporter 选择文件后回调不触发，
+        // 改用 UIKit 原生选择器；文件先复制进沙盒再交给字体注册器。
+        .sheet(isPresented: $showImporter) {
+            UIKitDocumentPicker(types: FontRegistry.importContentTypes,
+                                allowMultiple: false,
+                                onPick: { files in
+                                    showImporter = false
+                                    guard let file = files.first else { return }
+                                    if fontRegistry.importFont(from: file.url) {
+                                        message = "字体已导入，可在阅读设置或本页设为默认阅读字体。"
+                                    } else {
+                                        message = fontRegistry.lastImportError
+                                            ?? "字体导入失败，请确认文件为有效的 TTF/OTF 字体。"
+                                    }
+                                    file.cleanup()
+                                },
+                                onCancel: { showImporter = false })
         }
         .alert("提示", isPresented: Binding(get: { message != nil },
                                           set: { if !$0 { message = nil } })) {

@@ -103,10 +103,18 @@ struct ReplacementRulesView: View {
         .sheet(isPresented: $showNewRule) {
             ReplacementRuleEditorView(defaultScope: .global, allBooks: bookOptions)
         }
-        .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: [.json],
-                      allowsMultipleSelection: false) { result in
-            handleImport(result)
+        // 证书签名 IPA 下 SwiftUI fileImporter 选择文件后回调不触发，
+        // 改用 UIKit 原生选择器；文件先复制进沙盒再读取。
+        .sheet(isPresented: $showImporter) {
+            UIKitDocumentPicker(types: [.json],
+                                allowMultiple: false,
+                                onPick: { files in
+                                    showImporter = false
+                                    guard let file = files.first else { return }
+                                    importStaged(file)
+                                    file.cleanup()
+                                },
+                                onCancel: { showImporter = false })
         }
         .fileExporter(isPresented: $showExporter,
                       document: exportDocument,
@@ -227,17 +235,11 @@ struct ReplacementRulesView: View {
         showExporter = true
     }
 
-    private func handleImport(_ result: Result<[URL], Error>) {
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url),
-                  let archive = try? JSONDecoder().decode(RuleArchive.self, from: data) else {
-                alertMessage = "无法读取规则文件，请确认是本应用导出的 JSON。"
-                return
-            }
+    /// 读取已复制进沙盒的规则 JSON 并入库。
+    private func importStaged(_ file: StagedImportFile) {
+        do {
+            let data = try Data(contentsOf: file.url)
+            let archive = try JSONDecoder().decode(RuleArchive.self, from: data)
             var imported = 0
             for item in archive.rules {
                 let bookID = item.scope == .currentBook ? item.bookID : nil
@@ -257,8 +259,8 @@ struct ReplacementRulesView: View {
             }
             try? context.save()
             alertMessage = "已导入 \(imported) 条规则。"
-        case .failure(let error):
-            alertMessage = "导入失败：\(error.localizedDescription)"
+        } catch {
+            alertMessage = "无法读取规则文件，请确认是本应用导出的 JSON。"
         }
     }
 }
