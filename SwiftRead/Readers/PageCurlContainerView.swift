@@ -46,12 +46,30 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
         let first = context.coordinator.buildHost(for: vm.currentSnapshot)
         controller.setViewControllers([first].compactMap { $0 }, direction: .forward, animated: false)
         context.coordinator.installTap(on: controller)
+        Self.disableBuiltInTap(on: controller)
         return controller
+    }
+
+    /// 关掉 pageCurl 内置的「点按边缘翻页」识别器。
+    ///
+    /// `UIPageViewController`（pageCurl）在 `_UIPageViewControllerContentView` 上
+    /// 自带一个 `UITapGestureRecognizer`：点左半屏翻上一页、右半屏翻下一页，
+    /// 完全按点击位置决定方向。它会绕开九宫格配置（左侧设成下一页也照样翻
+    /// 上一页），并且和我们的程序化翻页抢同一次点击——这正是「九宫格设置无效」
+    /// 的原因。九宫格是本模式唯一的点按入口，因此只禁用这个内置 tap；
+    /// 拖动手势（pan）保持系统原样，卷曲与回弹不受影响。
+    static func disableBuiltInTap(on controller: UIPageViewController) {
+        for gesture in controller.gestureRecognizers
+        where gesture is UITapGestureRecognizer && gesture.isEnabled {
+            gesture.isEnabled = false
+        }
     }
 
     func updateUIViewController(_ controller: UIPageViewController, context: Context) {
         context.coordinator.parent = self
         controller.view.backgroundColor = UIColor(vm.theme.background)
+        // 翻页过程中系统可能重建内部视图，这里兜底确保内置 tap 始终关闭。
+        Self.disableBuiltInTap(on: controller)
         context.coordinator.syncFromViewModel(controller)
     }
 
