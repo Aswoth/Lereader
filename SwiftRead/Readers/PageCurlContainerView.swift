@@ -45,7 +45,6 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
         controller.view.backgroundColor = UIColor(vm.theme.background)
         let first = context.coordinator.buildHost(for: vm.currentSnapshot)
         controller.setViewControllers([first].compactMap { $0 }, direction: .forward, animated: false)
-        context.coordinator.pageController = controller
         context.coordinator.installTap(on: controller)
         return controller
     }
@@ -60,10 +59,15 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
         var parent: PageCurlContainerView
-        /// 程序化翻页动画进行中：期间不接受新的程序化导航，动画结束后追平。
-        private var isProgrammaticTransition = false
-        /// 宿主控制器弱引用（tap delegate 需要读当前可见页做图片命中判断）。
-        weak var pageController: UIPageViewController?
+        /// 已下发但尚未落地的程序化目标页。
+        ///
+        /// 不能用布尔锁 + completion 回调：pageCurl 模式下
+        /// `setViewControllers(_:direction:animated:completion:)` 的 completion
+        /// **不保证回调**（实测连续两次后回调丢失，锁永久卡死，之后所有单击
+        /// 翻页只改 VM 不动画面）。这里改为记录在途目标，靠「系统已追上」
+        /// 与看门狗两处释放，任何一条路径都能恢复。
+        private var inFlightTarget: (chapter: Int, page: Int)?
+        private var inFlightToken = 0
 
         init(_ parent: PageCurlContainerView) {
             self.parent = parent
@@ -126,6 +130,8 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
                                 didFinishAnimating finished: Bool,
                                 previousViewControllers: [UIViewController],
                                 transitionCompleted completed: Bool) {
+            // 用户手势翻页结束：在途标记一律作废（画面已被用户接管）。
+            inFlightTarget = nil
             // 只有真正完成才提交；取消时页码、进度、快照全部保持原状。
             guard finished, completed else { return }
             guard let host = pageViewController.viewControllers?.first as? CurlPageHost else { return }
@@ -141,30 +147,43 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
         /// VM 页码变化后跳到对应页（单击翻页、目录跳转、搜索定位、设置重排）。
         /// 使用 `animated: true`，让程序化翻页同样播放真实卷曲动画。
         func syncFromViewModel(_ controller: UIPageViewController) {
-            guard !isProgrammaticTransition else { return }
             guard let current = vm.currentSnapshot else { return }
-            if let visible = controller.viewControllers?.first as? CurlPageHost,
+            let visible = controller.viewControllers?.first as? CurlPageHost
+            if let visible,
                visible.snapshot.chapterIndex == current.chapterIndex,
-               visible.snapshot.pageIndex == current.pageIndex,
-               visible.snapshot.version == current.version {
-                return // 已显示目标页（手势翻页后的正常收敛），无需跳转
+               visible.snapshot.pageIndex == current.pageIndex {
+                inFlightTarget = nil // 系统已追上，释放所有在途标记
+                // 同一页但内容版本变了（字号/行距/主题/高亮/净化改动）：
+                // 直接换页不播动画，避免「原地卷一下」。
+                if visible.snapshot.version != current.version,
+                   let host = buildHost(for: current) {
+                    controller.setViewControllers([host], direction: .forward, animated: false)
+                }
+                return
+            }
+            let target = (current.chapterIndex, current.pageIndex)
+            if let inFlightTarget, inFlightTarget == target {
+                return // 同一目标正在播放卷曲，不要重复下发打断它
             }
             let direction: UIPageViewController.NavigationDirection
-            if let visible = controller.viewControllers?.first as? CurlPageHost {
+            if let visible {
                 let v = visible.snapshot
-                direction = (current.chapterIndex, current.pageIndex) > (v.chapterIndex, v.pageIndex)
-                    ? .forward : .reverse
+                direction = target > (v.chapterIndex, v.pageIndex) ? .forward : .reverse
             } else {
                 direction = .forward
             }
-            guard let target = buildHost(for: current) else { return }
+            guard let host = buildHost(for: current) else { return }
+            inFlightTarget = target
+            inFlightToken &+= 1
+            let token = inFlightToken
             Logger(subsystem: "com.swiftread.app", category: "PageCurl")
                 .info("programmatic turn: \(current.chapterIndex, privacy: .public)/\(current.pageIndex, privacy: .public) dir=\(direction == .forward ? "fwd" : "rev", privacy: .public)")
-            isProgrammaticTransition = true
-            controller.setViewControllers([target], direction: direction, animated: true) { [weak self, weak controller] _ in
-                guard let self, let controller else { return }
-                self.isProgrammaticTransition = false
-                // 动画期间 VM 可能又前进（连续单击），结束后追平一次。
+            controller.setViewControllers([host], direction: direction, animated: true)
+            // 看门狗：completion 可能不来，超时后释放在途标记并追平一次。
+            // 系统正常追上时上面那条分支会先清空标记，这里随即空转。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self, weak controller] in
+                guard let self, let controller, self.inFlightToken == token else { return }
+                self.inFlightTarget = nil
                 self.syncFromViewModel(controller)
             }
         }
@@ -197,26 +216,18 @@ extension PageCurlContainerView.Coordinator: UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldReceive touch: UITouch) -> Bool {
-        // 控件（工具栏按钮等）的点按完全归控件自身。
-        // 正文 UITextView 不能排除——排除后正文中间区域会失去分发入口。
+        // 一次触摸只能有一个点按拥有者，否则同一次点击会被分发两遍：
+        // 中间区域「开了又立刻关」（工具栏永远看不见）、左右区域一次翻两页。
+        // - 正文 UITextView：PageTextView 的 tap（插图预览 / 收起选区 /
+        //   九宫格分发，见 CurlPageHost.onTap），本 tap 不接收
+        // - 控件（工具栏按钮等）：控件自身处理
+        // 其余区域（页边距、页眉页脚、背景）才由本 tap 走九宫格。
         var responder: UIResponder? = touch.view
         while let current = responder {
-            if current is UIControl { return false }
+            if current is UITextView || current is UIControl { return false }
             responder = current.next
         }
         return true
-    }
-
-    /// 正文专属交互优先：触摸落在正文插图内时本 tap 不开始，
-    /// 交给 PageTextView 打开图片预览（竞争 tap 是先到先得，
-    /// 只能在 shouldBegin 阶段确立优先级）。
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer is UITapGestureRecognizer else { return true }
-        guard let controller = pageController,
-              let host = controller.viewControllers?.first as? CurlPageHost,
-              let textView = host.bodyTextView() else { return true }
-        let local = textView.convert(gestureRecognizer.location(in: controller.view), from: controller.view)
-        return PageImageHitTest.hit(at: local, in: textView) == nil
     }
 }
 
@@ -326,12 +337,9 @@ final class CurlPageHost: UIViewController {
                                 onSelectionChanged: { active in
                                     if !active { onSelectionMenuDismiss() }
                                 },
-                                onChromeTap: { [weak self] in
-                                    // 页眉页脚的 SwiftUI tap：不再交给空闭包，
-                                    // 转成"中间区域"动作（唤出/隐藏工具栏）。
-                                    guard let self else { return }
-                                    self.onTapAction(CGPoint(x: self.view.bounds.midX,
-                                                             y: self.view.bounds.midY))
+                                onChromeTap: {
+                                    // 页眉 / 页脚区域由宿主 tap 统一分发（九宫格语义），
+                                    // 这里不再另发一次，否则一次点击会被处理两遍。
                                 },
                                 onImageTap: onImageTap)
         let hosting = UIHostingController(rootView: AnyView(unit))
