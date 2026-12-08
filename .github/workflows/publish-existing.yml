@@ -65,6 +65,12 @@ jobs:
             exit 1
           fi
           echo "目标 tag: $TAG"
+          # 产物必须与目标 tag 对应：tag 触发的构建 run 的 head_branch 就是 tag 名。
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID="$(gh api \
+              "repos/${{ github.repository }}/actions/workflows/release.yml/runs?status=success&per_page=100" \
+              --jq "[.workflow_runs[] | select(.head_branch == \"$TAG\")][0].id // empty")"
+          fi
           if [ -z "$RUN_ID" ]; then
             RUN_ID="$(gh api \
               "repos/${{ github.repository }}/actions/workflows/release.yml/runs?status=success&per_page=1" \
@@ -101,6 +107,12 @@ jobs:
           set -euo pipefail
           ls -lh dist
           IPA="$(ls dist/*.ipa | head -1)"
+          # 版本校验：绝不把别的版本的包挂到这个 tag 上。
+          VERSION="${{ steps.src.outputs.version }}"
+          case "$(basename "$IPA")" in
+            *"$VERSION"*) ;;
+            *) echo "产物 $(basename "$IPA") 与版本 $VERSION 不匹配，终止发布" >&2; exit 1 ;;
+          esac
           echo "sha256: $(sha256sum "$IPA" | awk '{print $1}')"
           [ -f "$IPA.sha256" ] && echo "附带校验文件: $(cat "$IPA.sha256")"
 
