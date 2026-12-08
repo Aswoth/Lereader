@@ -8,6 +8,30 @@ enum LibraryStore {
         _ = delete([book], context: context)
     }
 
+    /// 启动自愈：清理「书架记录还在、书籍文件已不存在」的本地书。
+    ///
+    /// 这种记录只可能来自历史数据（旧安装残留、覆盖安装后文件丢失等），
+    /// 打开必然报「找不到书籍文件」。它既无法修复也无法阅读，留在书架上
+    /// 只会让用户以为 App 自带了一本打不开的书，因此启动时直接移除，
+    /// 复用与手动删除完全相同的清理逻辑（文件、索引、分页缓存、进度）。
+    /// 远程书籍没有本地文件，不参与判断。
+    @discardableResult
+    static func purgeMissingLocalBooks(context: ModelContext) -> Int {
+        // 书库目录本身不存在时不做任何清理：这种情况下无法区分
+        // 「文件真的没了」和「目录尚未就绪」，宁可保留记录也不误删。
+        let libraryDirectory = AppPaths.documents.appendingPathComponent("Library", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: libraryDirectory.path) else { return 0 }
+        guard let books = try? context.fetch(FetchDescriptor<Book>()) else { return 0 }
+        let missing = books.filter { book in
+            guard !book.isRemote else { return false }
+            let url = libraryDirectory.appendingPathComponent(book.storedFileName)
+            return !FileManager.default.fileExists(atPath: url.path)
+        }
+        guard !missing.isEmpty else { return 0 }
+        _ = delete(missing, context: context)
+        return missing.count
+    }
+
     /// 批量删除：与单本删除共用同一套清理逻辑，最后只保存一次，
     /// 避免连续点击或大批量操作时反复提交导致界面与数据库不一致。
     /// 返回是否成功写入本地存储。
