@@ -38,6 +38,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # 需要历史提交来对比「这次 push 改了哪个发布说明」，浅克隆拿不到 before。
+          fetch-depth: 0
 
       - name: Resolve source run
         id: src
@@ -52,7 +55,13 @@ jobs:
               | head -1 | sed -E 's#.*/([^/]+)\.md$#v\1#')"
           fi
           if [ -z "$TAG" ]; then
-            echo "无法确定要发布的 tag（既没有输入，也没有改动发布说明）" >&2
+            # 回退：本次没有改动发布说明（例如只改了 workflow），
+            # 用版本号最大的那份说明，即当前最新版本。
+            LATEST="$(ls docs/release-notes/*.md 2>/dev/null | sort -V | tail -1)"
+            if [ -n "$LATEST" ]; then TAG="v$(basename "$LATEST" .md)"; fi
+          fi
+          if [ -z "$TAG" ]; then
+            echo "无法确定要发布的 tag（既没有输入，也没有可用的发布说明）" >&2
             exit 1
           fi
           echo "目标 tag: $TAG"
