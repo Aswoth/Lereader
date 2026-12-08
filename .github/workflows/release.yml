@@ -10,6 +10,10 @@ on:
         description: '版本号（手动触发时使用，例如 1.0.0）'
         required: false
         default: '1.0.0'
+      runner:
+        description: 'macOS runner 标签（hosted runner 容量不足时换一个镜像重试）'
+        required: false
+        default: 'macos-latest'
 
 permissions:
   contents: write
@@ -17,7 +21,10 @@ permissions:
 jobs:
   build:
     name: Build & Release
-    runs-on: macos-latest
+    # 默认 macos-latest；手动触发时可指定 macos-14 / macos-15 等镜像，
+    # 用于「The job was not acquired by Runner of type hosted」这类
+    # GitHub 侧容量不足的排队失败后换池重试。
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
 
     steps:
       - name: Checkout
