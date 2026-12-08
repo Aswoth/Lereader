@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import os.log
 
 struct ReaderContainerView: View {
     @Environment(\.dismiss) private var dismiss
@@ -654,6 +655,8 @@ struct ReaderContainerView: View {
     /// 工具栏可见时，点按钮由控件自身处理（宿主 tap 已排除 UIControl），
     /// 其余位置统一切换显隐——保证「再次点中间隐藏工具栏」可用。
     private func handleCurlTap(_ point: CGPoint, size: CGSize) {
+        let log = Logger(subsystem: "com.swiftread.app", category: "PageCurl")
+        log.info("tap at \(point.x, privacy: .public),\(point.y, privacy: .public) chrome=\(vm.showChrome, privacy: .public)")
         if vm.showChrome {
             toggleChrome()
             return
@@ -661,7 +664,9 @@ struct ReaderContainerView: View {
         let ratioX = min(max(point.x / max(size.width, 1), 0), 0.999)
         let ratioY = min(max(point.y / max(size.height, 1), 0), 0.999)
         let zone = vm.settings.tapZones.zone(at: ratioX, ratioY: ratioY)
-        switch vm.settings.tapZones.action(for: zone) {
+        let action = vm.settings.tapZones.action(for: zone)
+        log.info("zone=\(zone.rawValue, privacy: .public) action=\(action.rawValue, privacy: .public)")
+        switch action {
         case .previous:
             Task { await vm.turnPage(forward: false) }
         case .next:

@@ -571,6 +571,31 @@ final class ReaderViewModel: ObservableObject {
         return pageRanges(for: chapter)?.count
     }
 
+    /// 手势翻页完成后的轻量提交（同步、原子）。
+    ///
+    /// 与 `jumpTo` 的区别：翻页控制器只会在页面**已就绪**时把它交给系统，
+    /// 所以这里不需要 prepareChapter、不需要递增 layoutGeneration、也不裁剪
+    /// 缓存——只移动页码并刷新当前页。同步执行意味着没有 await 挂起点，
+    /// 不会与显示状态竞争，也不需要串行队列。
+    ///
+    /// 这是「手势翻上一页后状态错乱」的根治点：之前复用 async jumpTo，
+    /// 提交在挂起点前后被其他刷新穿插，VM 与系统显示页会短暂分叉。
+    func commitUserTurn(chapter: Int, page: Int) {
+        let targetChapter = min(max(chapter, 0), max(chapters.count - 1, 0))
+        guard let ranges = pageRanges(for: targetChapter), !ranges.isEmpty else { return }
+        let targetPage = min(max(page, 0), ranges.count - 1)
+        guard targetChapter != currentChapter || targetPage != currentPage else { return }
+        currentChapter = targetChapter
+        preserveStoredChapterKey = false
+        currentPage = targetPage
+        if searchHighlight != nil { searchHighlight = nil }
+        chapterErrorText = nil
+        contentUnavailable = false
+        refreshCurrentPage()
+        saveProgress(immediate: false)
+        prefetchNeighbors()
+    }
+
     private func refreshCurrentPage() {
         guard let ranges = pageRanges(for: currentChapter), !ranges.isEmpty else {
             // 正在准备或排版失败：保留上一页内容，避免闪成空白页。
