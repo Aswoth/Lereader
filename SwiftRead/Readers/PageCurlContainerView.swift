@@ -10,6 +10,15 @@ import os.log
 /// 开源 Metal 方案不引入（GMPageCurl 无许可证且停更、XBPageCurl 是已废弃的
 /// OpenGL ES 2.0），仅作算法印证。
 ///
+/// ## 为什么卷贴图
+/// 爱阅记的卷曲丝滑，是因为动画全程只动预先截好的页面贴图。活的
+/// `CurlPageHost`（UIHostingController + UITextView）每次现建都要完整排版，
+/// 数据源在手势开始时现建就是拖动开头那一下「咔」的原因。所以数据源
+/// （用户拖动）返回的都是 `CurlSnapshotHost`：贴图提前在落定后预渲染并缓存，
+/// 手势开始时直接取图，卷曲只动贴图。落定后 `syncFromViewModel` 再把可见页
+/// 换回活页面，选文与点按不受影响；贴图与活页用同一个 `PageUnitView` 渲染，
+/// 换页时看不出跳变。
+///
 /// ## 交互契约（本模块最容易改坏的地方，逐条都是历史故障）
 /// - 拖动：完全由 UIPageViewController 内置手势负责，任何时候可用，与工具栏
 ///   显隐无关。**禁止在 SwiftUI 层叠加全屏透明 tap 层**——它会吃掉系统 pan。
@@ -47,6 +56,9 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
         controller.setViewControllers([first].compactMap { $0 }, direction: .forward, animated: false)
         context.coordinator.installTap(on: controller)
         Self.disableBuiltInTap(on: controller)
+        if let current = vm.currentSnapshot {
+            context.coordinator.prefetchNeighbors(for: current)
+        }
         return controller
     }
 
@@ -93,6 +105,18 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
 
         private var vm: ReaderViewModel { parent.vm }
 
+        /// 贴图缓存：键是快照 version（章节/页码/排版/主题/高亮/净化都参与），
+        /// 内容一变键就变，不会取到旧图。只留最近几页，内存紧张时系统自动清。
+        private let imageCache = NSCache<NSString, UIImage>()
+        /// 正在预渲染的 version，避免同一页重复排队。
+        private var prefetching = Set<String>()
+
+        init(_ parent: PageCurlContainerView) {
+            self.parent = parent
+            imageCache.totalCostLimit = 60 * 1024 * 1024
+            imageCache.countLimit = 6
+        }
+
         // MARK: 页面构建
 
         func buildHost(for snapshot: PageSnapshot?) -> CurlPageHost? {
@@ -109,37 +133,101 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
                                 onImageTap: parent.onImageTap)
         }
 
+        // MARK: 贴图页（数据源用）
+
+        /// 取一页的贴图：缓存命中直接返回，否则离线渲染一次并缓存。
+        /// `vm.snapshot` 只读已准备好的章节，不触发排版、不阻塞主线程。
+        /// 缓存键 = 快照 version + 渲染尺寸：转屏后尺寸变了，旧尺寸的图不能再用。
+        private func cacheKey(for snapshot: PageSnapshot) -> NSString {
+            "\(snapshot.version)|\(Int(parent.availableSize.width))x\(Int(parent.availableSize.height))" as NSString
+        }
+
+        private func snapshotImage(for snapshot: PageSnapshot) -> UIImage {
+            let key = cacheKey(for: snapshot)
+            if let cached = imageCache.object(forKey: key) { return cached }
+            let image = PageSnapshotRenderer.render(snapshot: snapshot,
+                                                    vm: vm,
+                                                    size: parent.availableSize,
+                                                    contentInsets: parent.contentInsets)
+            let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+            imageCache.setObject(image, forKey: key, cost: cost)
+            return image
+        }
+
+        /// 数据源用的贴图页：卷曲动画只动这张图。
+        private func buildSnapshotHost(for snapshot: PageSnapshot?) -> CurlPageBase? {
+            guard let snapshot else { return nil }
+            return CurlSnapshotHost(snapshot: snapshot, image: snapshotImage(for: snapshot))
+        }
+
+        /// 落定后预渲染前后两页的贴图，错开 0.25 秒，不挡落定动画。
+        /// 章节未就绪时跳过，不触发准备。
+        func prefetchNeighbors(for snapshot: PageSnapshot) {
+            for target in neighborSnapshots(for: snapshot) {
+                let key = cacheKey(for: target)
+                guard imageCache.object(forKey: key) == nil,
+                      !prefetching.contains(key as String) else { continue }
+                prefetching.insert(key as String)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    guard let self else { return }
+                    _ = self.snapshotImage(for: target)
+                    self.prefetching.remove(key as String)
+                }
+            }
+        }
+
+        /// 前后相邻页的快照（与数据源同一套边界规则）。
+        private func neighborSnapshots(for snapshot: PageSnapshot) -> [PageSnapshot] {
+            var result: [PageSnapshot] = []
+            if snapshot.pageIndex > 0,
+               let prev = vm.snapshot(forChapter: snapshot.chapterIndex, page: snapshot.pageIndex - 1) {
+                result.append(prev)
+            } else if snapshot.chapterIndex > 0,
+                      let count = vm.pageCount(forChapter: snapshot.chapterIndex - 1), count > 0,
+                      let prev = vm.snapshot(forChapter: snapshot.chapterIndex - 1, page: count - 1) {
+                result.append(prev)
+            }
+            if snapshot.pageIndex + 1 < snapshot.pageCount,
+               let next = vm.snapshot(forChapter: snapshot.chapterIndex, page: snapshot.pageIndex + 1) {
+                result.append(next)
+            } else if snapshot.chapterIndex + 1 < vm.chapters.count,
+                      let next = vm.snapshot(forChapter: snapshot.chapterIndex + 1, page: 0) {
+                result.append(next)
+            }
+            return result
+        }
+
         // MARK: UIPageViewControllerDataSource
 
         func pageViewController(_ pageViewController: UIPageViewController,
                                 viewControllerBefore viewController: UIViewController) -> UIViewController? {
-            guard let host = viewController as? CurlPageHost else { return nil }
+            guard let host = viewController as? CurlPageBase else { return nil }
             let s = host.snapshot
             if s.pageIndex > 0 {
-                return buildHost(for: vm.snapshot(forChapter: s.chapterIndex,
-                                                  page: s.pageIndex - 1))
+                return buildSnapshotHost(for: vm.snapshot(forChapter: s.chapterIndex,
+                                                          page: s.pageIndex - 1))
             }
             // 章节第一页：向前是上一章最后一页（需已就绪，不触发排版）。
             guard s.chapterIndex > 0,
                   let count = vm.pageCount(forChapter: s.chapterIndex - 1),
                   count > 0 else { return nil }
-            return buildHost(for: vm.snapshot(forChapter: s.chapterIndex - 1,
-                                              page: count - 1))
+            return buildSnapshotHost(for: vm.snapshot(forChapter: s.chapterIndex - 1,
+                                                      page: count - 1))
         }
 
         func pageViewController(_ pageViewController: UIPageViewController,
                                 viewControllerAfter viewController: UIViewController) -> UIViewController? {
-            guard let host = viewController as? CurlPageHost else { return nil }
+            guard let host = viewController as? CurlPageBase else { return nil }
             let s = host.snapshot
             if s.pageIndex + 1 < s.pageCount {
-                return buildHost(for: vm.snapshot(forChapter: s.chapterIndex,
-                                                  page: s.pageIndex + 1))
+                return buildSnapshotHost(for: vm.snapshot(forChapter: s.chapterIndex,
+                                                          page: s.pageIndex + 1))
             }
             guard s.chapterIndex + 1 < vm.chapters.count,
                   let count = vm.pageCount(forChapter: s.chapterIndex + 1),
                   count > 0 else { return nil }
-            return buildHost(for: vm.snapshot(forChapter: s.chapterIndex + 1,
-                                              page: 0))
+            return buildSnapshotHost(for: vm.snapshot(forChapter: s.chapterIndex + 1,
+                                                      page: 0))
         }
 
         // MARK: UIPageViewControllerDelegate
@@ -152,7 +240,7 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
             inFlightTarget = nil
             // 只有真正完成才提交；取消时页码、进度、快照全部保持原状。
             guard finished, completed else { return }
-            guard let host = pageViewController.viewControllers?.first as? CurlPageHost else { return }
+            guard let host = pageViewController.viewControllers?.first as? CurlPageBase else { return }
             let s = host.snapshot
             Logger(subsystem: "com.swiftread.app", category: "PageCurl")
                 .info("user turn finished: \(s.chapterIndex, privacy: .public)/\(s.pageIndex, privacy: .public) vm=\(self.vm.currentChapter, privacy: .public)/\(self.vm.currentPage, privacy: .public)")
@@ -166,17 +254,19 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
         /// 使用 `animated: true`，让程序化翻页同样播放真实卷曲动画。
         func syncFromViewModel(_ controller: UIPageViewController) {
             guard let current = vm.currentSnapshot else { return }
-            let visible = controller.viewControllers?.first as? CurlPageHost
+            let visible = controller.viewControllers?.first as? CurlPageBase
             if let visible,
                visible.snapshot.chapterIndex == current.chapterIndex,
                visible.snapshot.pageIndex == current.pageIndex {
                 inFlightTarget = nil // 系统已追上，释放所有在途标记
+                // 贴图页只负责卷曲动画：落定后换回活页面，恢复选文与点按；
                 // 同一页但内容版本变了（字号/行距/主题/高亮/净化改动）：
                 // 直接换页不播动画，避免「原地卷一下」。
-                if visible.snapshot.version != current.version,
+                if !(visible is CurlPageHost) || visible.snapshot.version != current.version,
                    let host = buildHost(for: current) {
                     controller.setViewControllers([host], direction: .forward, animated: false)
                 }
+                prefetchNeighbors(for: current)
                 return
             }
             let target = (current.chapterIndex, current.pageIndex)
@@ -249,6 +339,38 @@ extension PageCurlContainerView.Coordinator: UIGestureRecognizerDelegate {
     }
 }
 
+/// 卷曲页的公共基类：活页面与贴图页都带一份快照，数据源与代理只认它。
+class CurlPageBase: UIViewController {
+    let snapshot: PageSnapshot
+
+    init(snapshot: PageSnapshot) {
+        self.snapshot = snapshot
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
+/// 贴图页：只显示一页预先截好的图，卷曲动画只动它，不参与任何交互。
+/// 落定后由 `syncFromViewModel` 换回活页面。
+final class CurlSnapshotHost: CurlPageBase {
+    private let imageView = UIImageView()
+
+    init(snapshot: PageSnapshot, image: UIImage) {
+        super.init(snapshot: snapshot)
+        imageView.image = image
+        imageView.contentMode = .scaleToFill
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.addSubview(imageView)
+        imageView.frame = view.bounds
+        imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
+}
+
 /// 单页宿主：把 SwiftUI 的 PageUnitView 装进 UIPageViewController 需要的 UIViewController。
 ///
 /// 背景不透明：pageCurl 会对 child 做投影，透明背景会让系统阴影打在空矩形上
@@ -256,8 +378,7 @@ extension PageCurlContainerView.Coordinator: UIGestureRecognizerDelegate {
 ///
 /// 点按不在本视图挂手势——统一由 Coordinator 挂在 UIPageViewController.view 上，
 /// 单一实例，不随页面重建丢失。
-final class CurlPageHost: UIViewController {
-    let snapshot: PageSnapshot
+final class CurlPageHost: CurlPageBase {
     private let vm: ReaderViewModel
     private let availableSize: CGSize
     private let contentInsets: EdgeInsets
@@ -279,7 +400,6 @@ final class CurlPageHost: UIViewController {
          onSelectionMenuRequest: @escaping (String, NSRange, CGRect?, Bool) -> Void,
          onSelectionMenuDismiss: @escaping () -> Void,
          onImageTap: @escaping (ReaderImagePreview, CGRect) -> Void) {
-        self.snapshot = snapshot
         self.vm = vm
         self.availableSize = availableSize
         self.contentInsets = contentInsets
@@ -289,7 +409,7 @@ final class CurlPageHost: UIViewController {
         self.onSelectionMenuRequest = onSelectionMenuRequest
         self.onSelectionMenuDismiss = onSelectionMenuDismiss
         self.onImageTap = onImageTap
-        super.init(nibName: nil, bundle: nil)
+        super.init(snapshot: snapshot)
     }
 
     @available(*, unavailable)
