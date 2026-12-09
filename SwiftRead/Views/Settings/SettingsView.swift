@@ -6,6 +6,7 @@ import SwiftData
 struct SettingsView: View {
     @EnvironmentObject private var themeManager: ThemeManager
     @EnvironmentObject private var appSettings: AppSettings
+    @EnvironmentObject private var updateChecker: AppUpdateChecker
     @Query private var rules: [ReplacementRule]
 
     @State private var showReadingSettings = false
@@ -84,6 +85,14 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button {
+                        Task { await updateChecker.check(manual: true) }
+                    } label: {
+                        entryRow(icon: "arrow.down.circle",
+                                 title: "检查更新")
+                    }
+                    .buttonStyle(.plain)
+
                     Button {
                         showAbout = true
                     } label: {

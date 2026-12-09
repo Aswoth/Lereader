@@ -40,6 +40,7 @@ struct RootTabView: View {
     @StateObject private var router = TabRouter()
     @StateObject private var openCenter = ExternalOpenCenter.shared
     @StateObject private var sourceImporter = BookSourceImporter.shared
+    @StateObject private var updateChecker = AppUpdateChecker()
 
     private var preferredScheme: ColorScheme? {
         switch appSettings.appAppearanceMode {
@@ -77,6 +78,7 @@ struct RootTabView: View {
         }
         .environmentObject(openCenter)
         .environmentObject(router)
+        .environmentObject(updateChecker)
         .tint(Color(hex: appSettings.appAccentHex))
         .preferredColorScheme(preferredScheme)
         // 程序化跳转可能指向已隐藏的 Tab（如书源页放大镜打开搜索）：
@@ -102,8 +104,29 @@ struct RootTabView: View {
                   message: Text(alert.message),
                   dismissButton: .default(Text("好")))
         }
+        // 同一个 view 上只能挂一个 .alert（两个会互相顶掉），更新弹窗挂在
+        // background 的独立节点上，与上面的书源导入弹窗互不干扰。
+        .background(
+            EmptyView()
+                .alert(item: $updateChecker.presentedAlert) { alert in
+                    switch alert {
+                    case .updateAvailable(let info):
+                        return Alert(
+                            title: Text("发现新版本 \(info.version)"),
+                            message: Text(info.notes.isEmpty ? "有新版本可用" : info.notes),
+                            primaryButton: .default(Text("下载更新")) {
+                                updateChecker.downloadUpdate(info)
+                            },
+                            secondaryButton: .cancel(Text("稍后")))
+                    case .notice(let message):
+                        return Alert(title: Text(message),
+                                     dismissButton: .default(Text("好")))
+                    }
+                }
+        )
         // 冷启动时系统可能在视图出现前就投递了 URL，这里兜底触发一次。
         .task {
+            await updateChecker.checkOnLaunchIfNeeded()
             if !openCenter.pending.isEmpty { router.selection = .library }
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "debugCompatReport") {
