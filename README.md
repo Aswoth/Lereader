@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/platform-iOS%2017.0%2B-lightgrey" alt="iOS 17.0+">
   <img src="https://img.shields.io/badge/Swift-5.0-orange" alt="Swift 5.0">
   <img src="https://img.shields.io/badge/UI-SwiftUI%20%2B%20TextKit%202-blue" alt="SwiftUI + TextKit 2">
-  <img src="https://img.shields.io/badge/version-1.0.11-green" alt="1.0.11">
+  <img src="https://img.shields.io/badge/version-1.0.12-green" alt="1.0.12">
   <img src="https://github.com/Aswoth/Lereader/actions/workflows/release.yml/badge.svg" alt="Build Unsigned IPA">
 </p>
 
@@ -128,15 +128,22 @@ xcodebuild -project SwiftRead.xcodeproj -scheme SwiftRead \
 仓库内置 GitHub Actions 工作流（`.github/workflows/release.yml`）：推送 `v*` 形式的 tag 时，会在 macOS runner 上以 `CODE_SIGNING_ALLOWED=NO` 编译 Release 版本，把 `.app` 打成未签名 `.ipa` 并作为 Release 附件发布；也可以在 Actions 页面手动触发，仅下载构建产物。
 
 ```bash
-git tag v1.0.11
-git push origin v1.0.11
+git tag v1.0.12
+git push origin v1.0.12
 ```
 
-产物名为 `Lereader-1.0.11-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
+产物名为 `Lereader-1.0.12-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
 
 ## 版本
 
-当前版本 **1.0.11**（`MARKETING_VERSION = 1.0.11`，`CURRENT_PROJECT_VERSION = 13`）。
+当前版本 **1.0.12**（`MARKETING_VERSION = 1.0.12`，`CURRENT_PROJECT_VERSION = 14`）。
+
+v1.0.12：
+
+- 系统卷曲换成爱阅记式 Metal 圆柱卷曲：不再用 `UIPageViewController.pageCurl`，按爱阅记 3.6.1 的着色器算法自己写——前后页贴图裹在圆柱上卷，卷轴附近压暗加阴影，翻过去的背面是同一张贴图从背后看
+- 拖动翻页时正文纹丝不动：着色器里卷轴前面的区域原样不动，只有卷起的部分动；点一次翻两页修了：没有系统内置手势了，动画进行中忽略一切翻页输入
+- 拖动跟手：卷轴落在手指正下方 1:1 跟着走，方向跟着拖动向量走（纯横向严格竖直，倾斜钳在 ±30° 内）；松手按位移（过 30% 页宽）或甩动速度决定完成还是回弹；点按翻页 0.38 秒、取消回弹 0.25 秒
+- 轻量仿真、滚动模式、设置界面都没动
 
 v1.0.11：
 
