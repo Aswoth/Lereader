@@ -205,7 +205,7 @@ struct LibraryView: View {
 
     private var gridContent: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 148), spacing: 22, alignment: .top)],
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: vm.gridSize.columnRange.minimum, maximum: vm.gridSize.columnRange.maximum), spacing: 22, alignment: .top)],
                       alignment: .leading,
                       spacing: 26) {
                 ForEach(visibleBooks) { book in
@@ -521,6 +521,20 @@ struct LibraryView: View {
                                     Label(order.title, systemImage: "checkmark")
                                 } else {
                                     Text(order.title)
+                                }
+                            }
+                        }
+                    }
+
+                    Section("书架大小") {
+                        ForEach(LibraryGridSize.allCases) { size in
+                            Button {
+                                vm.gridSize = size
+                            } label: {
+                                if vm.gridSize == size {
+                                    Label(size.title, systemImage: "checkmark")
+                                } else {
+                                    Text(size.title)
                                 }
                             }
                         }

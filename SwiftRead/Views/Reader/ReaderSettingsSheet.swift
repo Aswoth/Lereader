@@ -118,7 +118,7 @@ struct ReaderSettingsSheet: View {
                 vm.applySettings { $0.themeID = theme.id }
                 themeEditorRequest = nil
             }
-            .presentationDetents([.height(460)])
+            .presentationDetents([.height(500)])
             .presentationBackground(.regularMaterial)
             .presentationDragIndicator(.visible)
         }
@@ -545,7 +545,20 @@ struct ReaderSettingsSheet: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            if !theme.isBuiltIn {
+            if theme.isBuiltIn {
+                Button {
+                    let copy = themeManager.addCustom(name: "\(theme.name) 副本",
+                                                      background: theme.backgroundHex,
+                                                      text: theme.textHex,
+                                                      secondary: theme.secondaryTextHex,
+                                                      accent: theme.accentHex,
+                                                      isDark: theme.isDark,
+                                                      backgroundImageName: theme.backgroundImageName)
+                    themeEditorRequest = ThemeEditorRequest(theme: copy)
+                } label: {
+                    Label("复制并编辑", systemImage: "square.on.square")
+                }
+            } else {
                 Button {
                     themeEditorRequest = ThemeEditorRequest(theme: theme)
                 } label: {
@@ -589,6 +602,17 @@ struct ReaderSettingsSheet: View {
                 }
                 .opacity(vm.settings.readingMode == .scroll ? 0.4 : 1)
                 .disabled(vm.settings.readingMode == .scroll)
+                if vm.settings.transitionType == .curl {
+                    Picker("", selection: Binding(get: { vm.settings.curlStyle },
+                                                  set: { value in
+                                                      vm.applySettings { $0.curlStyle = value }
+                                                  })) {
+                        ForEach(CurlStyle.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
             }
         }
     }
@@ -1032,6 +1056,7 @@ struct ReaderSettingsSheet: View {
                 toggleRow(title: "自动隐藏工具栏", isOn: liveToggleBinding(\.autoHideToolbar))
                 toggleRow(title: "阅读时屏幕常亮", isOn: liveToggleBinding(\.keepScreenAwake))
                 toggleRow(title: "自动调节亮度", isOn: liveToggleBinding(\.brightnessFollowTheme))
+                toggleRow(title: "下拉退出阅读", isOn: liveToggleBinding(\.swipeDownToExitEnabled))
             }
 
             section("还原") {
@@ -1040,10 +1065,14 @@ struct ReaderSettingsSheet: View {
                         let themeID = settings.themeID
                         let mode = settings.readingMode
                         let transition = settings.transitionType
+                        let curl = settings.curlStyle
+                        let swipeExit = settings.swipeDownToExitEnabled
                         settings = AppSettings().defaults
                         settings.themeID = themeID
                         settings.readingMode = mode
                         settings.transitionType = transition
+                        settings.curlStyle = curl
+                        settings.swipeDownToExitEnabled = swipeExit
                     }
                 } label: {
                     HStack {
@@ -1231,6 +1260,7 @@ struct CustomThemeEditor: View {
         var name: String
         var backgroundHex: String
         var textHex: String
+        var secondaryHex: String
         var accentHex: String
         var isDark: Bool
         var backgroundImageName: String?
@@ -1239,6 +1269,7 @@ struct CustomThemeEditor: View {
     @State private var name: String
     @State private var backgroundHex: String
     @State private var textHex: String
+    @State private var secondaryHex: String
     @State private var accentHex: String
     @State private var isDark: Bool
     @State private var backgroundImageName: String?
@@ -1258,12 +1289,17 @@ struct CustomThemeEditor: View {
         let snapshot = Snapshot(name: theme?.name ?? "我的主题",
                                 backgroundHex: theme?.backgroundHex ?? "#F6EFE1",
                                 textHex: theme?.textHex ?? "#3B342A",
+                                secondaryHex: theme?.secondaryTextHex
+                                    ?? UIColor(hex: theme?.textHex ?? "#3B342A")
+                                        .blended(with: UIColor(hex: theme?.backgroundHex ?? "#F6EFE1"), ratio: 0.42)
+                                        .hexString,
                                 accentHex: theme?.accentHex ?? "#7A5C3E",
                                 isDark: theme?.isDark ?? false,
                                 backgroundImageName: theme?.backgroundImageName)
         _name = State(initialValue: snapshot.name)
         _backgroundHex = State(initialValue: snapshot.backgroundHex)
         _textHex = State(initialValue: snapshot.textHex)
+        _secondaryHex = State(initialValue: snapshot.secondaryHex)
         _accentHex = State(initialValue: snapshot.accentHex)
         _isDark = State(initialValue: snapshot.isDark)
         _backgroundImageName = State(initialValue: snapshot.backgroundImageName)
@@ -1283,6 +1319,7 @@ struct CustomThemeEditor: View {
         if backgroundImageName != original.backgroundImageName { return true }
         return !sameColor(backgroundHex, original.backgroundHex)
             || !sameColor(textHex, original.textHex)
+            || !sameColor(secondaryHex, original.secondaryHex)
             || !sameColor(accentHex, original.accentHex)
     }
 
@@ -1312,6 +1349,8 @@ struct CustomThemeEditor: View {
                         ColorPicker("背景色", selection: colorBinding($backgroundHex), supportsOpacity: false)
                             .font(.system(size: 13))
                         ColorPicker("文字色", selection: colorBinding($textHex), supportsOpacity: false)
+                            .font(.system(size: 13))
+                        ColorPicker("次要文字色", selection: colorBinding($secondaryHex), supportsOpacity: false)
                             .font(.system(size: 13))
                         ColorPicker("强调色", selection: colorBinding($accentHex), supportsOpacity: false)
                             .font(.system(size: 13))
@@ -1454,9 +1493,7 @@ struct CustomThemeEditor: View {
 
     private func save() {
         guard canSave else { return }
-        let secondary = UIColor(hex: textHex)
-            .blended(with: UIColor(hex: backgroundHex), ratio: 0.42)
-            .hexString
+        let secondary = secondaryHex
 
         let theme: ReadingTheme
         if var existing = editing {
@@ -1486,6 +1523,7 @@ struct CustomThemeEditor: View {
         original = Snapshot(name: trimmedName,
                             backgroundHex: backgroundHex,
                             textHex: textHex,
+                            secondaryHex: secondaryHex,
                             accentHex: accentHex,
                             isDark: isDark,
                             backgroundImageName: backgroundImageName)

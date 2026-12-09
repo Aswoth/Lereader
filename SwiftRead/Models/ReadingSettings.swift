@@ -81,6 +81,24 @@ enum PageTransitionType: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 仿真翻页的实现方式：系统卷曲是 UIPageViewController.pageCurl（真实纸张卷曲，
+/// 但每页都要新建 UIHostingController + UITextView，低端机 / 大字号下容易掉帧），
+/// 轻量仿真是 PageTransitionEngine 的 3D 折页（同一套分页视图复用，跟手拖动，
+/// 无系统卷曲的逐页重建开销）。
+enum CurlStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case system
+    case light
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "系统卷曲"
+        case .light: return "轻量仿真"
+        }
+    }
+}
+
 enum ReaderFontStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     case system
     case songti
@@ -359,6 +377,10 @@ struct ReadingSettings: Codable, Equatable, Sendable {
     var justifyEnabled: Bool = true
 
     var transitionType: PageTransitionType = .curl
+    /// 仿真翻页的实现方式，默认系统卷曲；卡顿时可切轻量仿真。
+    var curlStyle: CurlStyle = .system
+    /// 分页模式下全屏下拉退出阅读（滚动模式不启用，避免与上下滚动冲突）。
+    var swipeDownToExitEnabled: Bool = true
     var readingMode: ReadingMode = .paged
     var themeID: String = "sepia"
 
@@ -408,7 +430,7 @@ struct ReadingSettings: Codable, Equatable, Sendable {
         case lineSpacing, letterSpacing, paragraphSpacing, paragraphSpacingBefore, firstLineIndent
         case leftMargin, rightMargin, topMargin, bottomMargin, horizontalMargin, verticalMargin
         case alignment, justifyEnabled
-        case transitionType, readingMode, themeID
+        case transitionType, curlStyle, swipeDownToExitEnabled, readingMode, themeID
         case textSelectionEnabled, dictionaryEnabled
         case tapZones
         case showHeader, showFooter, showPageNumber, showChapterTitle
@@ -449,6 +471,8 @@ struct ReadingSettings: Codable, Equatable, Sendable {
         justifyEnabled = try c.decodeIfPresent(Bool.self, forKey: .justifyEnabled) ?? (decodedAlignment == .justified)
 
         transitionType = try c.decodeIfPresent(PageTransitionType.self, forKey: .transitionType) ?? .curl
+        curlStyle = try c.decodeIfPresent(CurlStyle.self, forKey: .curlStyle) ?? .system
+        swipeDownToExitEnabled = try c.decodeIfPresent(Bool.self, forKey: .swipeDownToExitEnabled) ?? true
         readingMode = try c.decodeIfPresent(ReadingMode.self, forKey: .readingMode) ?? .paged
         themeID = try c.decodeIfPresent(String.self, forKey: .themeID) ?? "sepia"
         textSelectionEnabled = try c.decodeIfPresent(Bool.self, forKey: .textSelectionEnabled) ?? true

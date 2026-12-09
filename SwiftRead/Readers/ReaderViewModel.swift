@@ -108,6 +108,12 @@ final class ReaderViewModel: ObservableObject {
     private var warmedLayouts: [Int: WarmedChapter] = [:]
     private var toastTask: Task<Void, Never>?
     private var chapterTasks: [Int: Task<Bool, Never>] = [:]
+    /// 页面快照缓存：仿真翻页的数据源在一次翻页里会多次查询同一页
+    /// （before/after + 同步），每次都重新 compose attributed 会掉帧。
+    /// 键就是快照自身的 version（已含排版指纹/主题/净化版本），版本变了自然失效；
+    /// 只留最近 8 页，避免正文 attributed 常驻内存。
+    private var snapshotCache: [String: PageSnapshot] = [:]
+    private var snapshotCacheOrder: [String] = []
     /// 排版代次：跳章/重排会自增，旧的后台排版结果不会覆盖新的阅读位置。
     private var layoutGeneration = 0
     private var hasLoaded = false
@@ -638,6 +644,10 @@ final class ReaderViewModel: ObservableObject {
         let chapterHighlights = highlights
             .filter { $0.chapterIndex == chapter }
             .map { (range: $0.range, colorHex: $0.colorHex) }
+        let highlightKey = highlights.filter { $0.chapterIndex == chapter }.map { "\($0.location)-\($0.length)" }.joined(separator: ",")
+        let searchKey = searchHighlight.map { "\($0.location)-\($0.length)" } ?? ""
+        let version = "\(chapter)-\(page)|\(settings.layoutSignature)|\(theme.id)|\(chapterHighlights.count)|\(highlightKey)|\(searchKey)|\(purificationVersion)"
+        if let cached = snapshotCache[version] { return cached }
         let attributed = PageComposer.compose(pageRange: range,
                                               chapter: content,
                                               styled: styled,
@@ -645,10 +655,7 @@ final class ReaderViewModel: ObservableObject {
                                               theme: theme,
                                               highlights: chapterHighlights,
                                               searchHighlight: searchHighlight)
-        let highlightKey = highlights.filter { $0.chapterIndex == chapter }.map { "\($0.location)-\($0.length)" }.joined(separator: ",")
-        let searchKey = searchHighlight.map { "\($0.location)-\($0.length)" } ?? ""
-        let version = "\(chapter)-\(page)|\(settings.layoutSignature)|\(theme.id)|\(chapterHighlights.count)|\(highlightKey)|\(searchKey)|\(purificationVersion)"
-        return PageSnapshot(chapterIndex: chapter,
+        let snapshot = PageSnapshot(chapterIndex: chapter,
                             chapterCount: chapters.count,
                             pageIndex: page,
                             pageCount: ranges.count,
@@ -656,6 +663,13 @@ final class ReaderViewModel: ObservableObject {
                             attributed: attributed,
                             version: version,
                             topInset: page == 0 ? firstPageTopInset(for: chapter) : 0)
+        snapshotCache[version] = snapshot
+        snapshotCacheOrder.append(version)
+        while snapshotCacheOrder.count > 8, let oldest = snapshotCacheOrder.first {
+            snapshotCacheOrder.removeFirst()
+            snapshotCache.removeValue(forKey: oldest)
+        }
+        return snapshot
     }
 
     private func updateProgress() {

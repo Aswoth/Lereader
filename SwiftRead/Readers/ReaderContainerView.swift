@@ -30,6 +30,8 @@ struct ReaderContainerView: View {
     @State private var originalBrightness: CGFloat?
     /// 正在全屏查看的插图；非 nil 时阅读器手势被全屏层完全接管。
     @State private var imagePreview: ReaderImagePreview?
+    /// 下拉退出时的跟手位移（分页模式专用，滚动模式不启用）。
+    @State private var exitDragOffset: CGFloat = 0
     /// 半屏换源 Sheet（与详情页共用同一个界面）。
     @State private var showSourceSwitch = false
     /// 换源成功后等 Sheet 收起再重开文档，避免在弹层动画期间重排。
@@ -60,6 +62,9 @@ struct ReaderContainerView: View {
                 selectionMenuOverlay(insets: insets)
                 toastOverlay
             }
+            // 下拉退出：跟手位移 + 松手判定，见 exitDragGesture。
+            .offset(y: exitDragOffset)
+            .simultaneousGesture(exitDragGesture)
             .onAppear {
                 stableInsets = resolvedInsets(fallback: proxy.safeAreaInsets)
                 lastSize = proxy.size
@@ -249,10 +254,11 @@ struct ReaderContainerView: View {
                              })
                 .padding(.top, insets.top)
                 .padding(.bottom, insets.bottom)
-        } else if vm.settings.transitionType == .curl {
-            // 仿真翻页：系统 UIPageViewController.pageCurl（Apple Books 同源内核）。
+        } else if vm.settings.transitionType == .curl && vm.settings.curlStyle == .system {
+            // 仿真翻页（系统卷曲）：系统 UIPageViewController.pageCurl（Apple Books 同源内核）。
             // 拖动由系统手势负责（无需先唤起工具栏）；点按由页面宿主内的 tap
             // 分发到九宫格，正文与空白区共用同一分发器。
+            // 卡顿时在设置 → 翻页 → 仿真方式里切「轻量仿真」，走下面的 ReaderPagedView。
             PageCurlContainerView(vm: vm,
                                   availableSize: size,
                                   contentInsets: insets,
@@ -648,6 +654,44 @@ struct ReaderContainerView: View {
 
     private func toggleChrome() {
         withAnimation(.easeInOut(duration: 0.2)) { vm.showChrome.toggle() }
+    }
+
+    /// 全屏下拉退出阅读：分页模式专用。
+    ///
+    /// 只认「向下为主」的拖动（纵向位移 > 横向 1.5 倍、下拉超过 120pt 才退出，
+    /// 否则回弹），横向翻页与点按不受影响；滚动模式不启用（纵向拖动是滚动，
+    /// 无法区分「想退出」和「想往下看」）；插图全屏 / 选区菜单打开时不启用。
+    private var exitDragGesture: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+            .onChanged { value in
+                guard vm.settings.swipeDownToExitEnabled,
+                      vm.settings.readingMode == .paged,
+                      imagePreview == nil, selectionMenu == nil else { return }
+                let dy = value.translation.height
+                let dx = value.translation.width
+                guard dy > 0, abs(dy) > abs(dx) * 1.5 else {
+                    if exitDragOffset != 0 { exitDragOffset = 0 }
+                    return
+                }
+                exitDragOffset = min(dy * 0.4, 60)
+            }
+            .onEnded { value in
+                guard vm.settings.swipeDownToExitEnabled,
+                      vm.settings.readingMode == .paged,
+                      imagePreview == nil, selectionMenu == nil else {
+                    exitDragOffset = 0
+                    return
+                }
+                let dy = value.translation.height
+                let dx = value.translation.width
+                if dy > 120, abs(dy) > abs(dx) * 1.5 {
+                    exitDragOffset = 0
+                    vm.close()
+                    dismiss()
+                } else {
+                    withAnimation(.easeOut(duration: 0.18)) { exitDragOffset = 0 }
+                }
+            }
     }
 
     /// 仿真翻页的点按分发：容器坐标 → 九宫格区域 → 唯一动作。

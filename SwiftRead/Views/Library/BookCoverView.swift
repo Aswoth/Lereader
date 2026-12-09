@@ -8,6 +8,32 @@ enum LibraryLayout: String {
     case list
 }
 
+/// 书架网格大小：只改封面列宽（自适应列数跟着变），列表模式不受影响。
+enum LibraryGridSize: String, CaseIterable, Identifiable {
+    case small
+    case medium
+    case large
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .small: return "小"
+        case .medium: return "中"
+        case .large: return "大"
+        }
+    }
+
+    /// 自适应列的最小 / 最大列宽（pt）。
+    var columnRange: (minimum: CGFloat, maximum: CGFloat) {
+        switch self {
+        case .small: return (84, 112)
+        case .medium: return (104, 148)
+        case .large: return (128, 184)
+        }
+    }
+}
+
 @MainActor
 final class LibraryViewModel: ObservableObject {
     @Published var searchText = ""
@@ -16,6 +42,9 @@ final class LibraryViewModel: ObservableObject {
     }
     @Published var layout: LibraryLayout {
         didSet { UserDefaults.standard.set(layout.rawValue, forKey: "swiftread.library.layout") }
+    }
+    @Published var gridSize: LibraryGridSize {
+        didSet { UserDefaults.standard.set(gridSize.rawValue, forKey: "swiftread.library.gridSize") }
     }
     @Published var onlyFavorites = false
     @Published var isImporting = false
@@ -28,6 +57,8 @@ final class LibraryViewModel: ObservableObject {
         sortOrder = BookSortOrder(rawValue: sortRaw) ?? .recentRead
         let layoutRaw = UserDefaults.standard.string(forKey: "swiftread.library.layout") ?? ""
         layout = LibraryLayout(rawValue: layoutRaw) ?? .grid
+        let gridSizeRaw = UserDefaults.standard.string(forKey: "swiftread.library.gridSize") ?? ""
+        gridSize = LibraryGridSize(rawValue: gridSizeRaw) ?? .medium
     }
 
     func visibleBooks(from books: [Book]) -> [Book] {
