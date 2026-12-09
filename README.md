@@ -13,8 +13,8 @@
   <img src="https://img.shields.io/badge/platform-iOS%2017.0%2B-lightgrey" alt="iOS 17.0+">
   <img src="https://img.shields.io/badge/Swift-5.0-orange" alt="Swift 5.0">
   <img src="https://img.shields.io/badge/UI-SwiftUI%20%2B%20TextKit%202-blue" alt="SwiftUI + TextKit 2">
-  <img src="https://img.shields.io/badge/version-1.0.8-green" alt="1.0.8">
-  <img src="https://github.com/desire668/Lereader/actions/workflows/release.yml/badge.svg" alt="Build Unsigned IPA">
+  <img src="https://img.shields.io/badge/version-1.0.11-green" alt="1.0.11">
+  <img src="https://github.com/Aswoth/Lereader/actions/workflows/release.yml/badge.svg" alt="Build Unsigned IPA">
 </p>
 
 ## 截图
@@ -128,15 +128,33 @@ xcodebuild -project SwiftRead.xcodeproj -scheme SwiftRead \
 仓库内置 GitHub Actions 工作流（`.github/workflows/release.yml`）：推送 `v*` 形式的 tag 时，会在 macOS runner 上以 `CODE_SIGNING_ALLOWED=NO` 编译 Release 版本，把 `.app` 打成未签名 `.ipa` 并作为 Release 附件发布；也可以在 Actions 页面手动触发，仅下载构建产物。
 
 ```bash
-git tag v1.0.8
-git push origin v1.0.8
+git tag v1.0.11
+git push origin v1.0.11
 ```
 
-产物名为 `Lereader-1.0.8-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
+产物名为 `Lereader-1.0.11-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
 
 ## 版本
 
-当前版本 **1.0.8**（`MARKETING_VERSION = 1.0.8`，`CURRENT_PROJECT_VERSION = 9`）。
+当前版本 **1.0.11**（`MARKETING_VERSION = 1.0.11`，`CURRENT_PROJECT_VERSION = 13`）。
+
+v1.0.11：
+
+- 系统卷曲改成卷贴图：翻页前把前后页预先截成图（落定后预渲染并缓存），拖动翻页时系统只卷这两张图，不再现场排版活文本，拖动开头不再卡顿
+- 贴图与活页用同一个页面渲染，落定后自动换回活页面，选文、点按、插图预览不受影响；改字号、换主题、高亮变化都会让贴图缓存失效重截
+- 羊皮纸底色按爱阅记实测值改深：#EFE3CB → #DFD0A5，次要文字色同步加深到 #8C7B5E
+
+v1.0.10：
+
+- 修了轻量仿真向后翻页后页面上留一条暗带的 bug：向后翻的阴影强度改成从 0 起、中间最深、落定时回到 0，翻完方向也复位，静止页面不再带阴影
+- 轻量仿真翻页去掉翻动页面的动态阴影：阴影每帧都要离屏重绘，是拖动时掉帧的主因；折页明暗仍由两层渐变承担
+
+v1.0.9：
+
+- 仿真翻页新增「仿真方式」：系统卷曲 / 轻量仿真（阅读设置 → 翻页 → 仿真方式），默认系统卷曲；轻量仿真走 3D 折页，翻页更跟手；页面快照按版本缓存最近 8 页，翻页时不再重复排版
+- 书架网格大小小 / 中 / 大三档（书架右上角菜单 → 书架大小），中为原大小，切换后持久保存
+- 内置主题长按「复制并编辑」，可改背景、文字、次要文字、强调色
+- 分页模式全屏下拉超过 120pt 退出阅读（阅读设置 → 交互 → 下拉退出阅读，可开关）；滚动模式不启用
 
 v1.0.8：
 
