@@ -1,0 +1,45 @@
+# Codemagic 构建配置：闲阅 1.0.12 未签名 IPA
+# GitHub Actions 的 Mac 机器全天排不上（2026-12-09），改走 Codemagic 免费额度（每月 500 分钟 Mac M2）。
+# 只做手动构建，不自动触发；产物为未签名 IPA，用户用自己的证书重签。
+workflows:
+  ios-unsigned:
+    name: iOS unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build (unsigned)
+        script: |
+          xcodebuild \
+            -project SwiftRead.xcodeproj \
+            -scheme SwiftRead \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            MARKETING_VERSION=1.0.12 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package unsigned IPA
+        script: |
+          set -euo pipefail
+          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)"
+          if [ -z "$APP_PATH" ]; then
+            echo "未找到编译产物 .app" >&2
+            exit 1
+          fi
+          echo "App: $APP_PATH"
+          IPA="Lereader-1.0.12-unsigned.ipa"
+          rm -rf Payload "$IPA"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry "$IPA" Payload
+          rm -rf Payload
+          ls -lh "$IPA"
+          shasum -a 256 "$IPA" | tee "${IPA}.sha256"
+    artifacts:
+      - Lereader-1.0.12-unsigned.ipa
+      - Lereader-1.0.12-unsigned.ipa.sha256
