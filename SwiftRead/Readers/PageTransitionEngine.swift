@@ -78,7 +78,9 @@ struct PageTransitionEngine: View {
         let angle = direction == .forward ? -95 * Double(p) : -95 * Double(1 - p)
         let turner = direction == .forward ? current : incoming
         let under = direction == .forward ? incoming : current
-        let fold = direction == .forward ? p : (1 - p)
+        // 折页阴影强度：向前翻随进度加深；向后翻从 0 起、中间最深、落定时回到 0。
+        // 之前向后翻用 (1 - p)，进度回到 0 时阴影仍是满的，翻完后页面左缘一直留一条暗带。
+        let fold = direction == .forward ? Double(p) : sin(Double(p) * .pi)
 
         return ZStack {
             under
@@ -111,7 +113,8 @@ struct PageTransitionEngine: View {
                         .frame(width: 1.5)
                         .opacity(fold > 0.02 ? 1 : 0)
                 }
-                .shadow(color: .black.opacity(0.3 * Double(fold)), radius: 12, x: 6)
+            // 不再给翻动的页面加动态阴影：阴影每帧都要离屏重绘，是拖动时掉帧的主因；
+            // 折页的明暗由上面的两层渐变承担。
         }
     }
 }

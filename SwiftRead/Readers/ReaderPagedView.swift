@@ -243,6 +243,9 @@ struct ReaderPagedView: View {
             isTurning = false
             dragActive = false
             horizontalIntent = false
+            // 翻完回到静止态：方向复位成向前，否则轻量仿真在向后翻完、
+            // 进度为 0 时仍按向后翻的公式渲染，页面上会留阴影。
+            direction = .forward
         }
     }
 
@@ -252,6 +255,7 @@ struct ReaderPagedView: View {
         dragActive = false
         isTurning = false
         horizontalIntent = false
+        direction = .forward
     }
 
     /// 点击翻页：同样先跟手（这里没有位移），按固定时长补完整页动画。
