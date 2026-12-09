@@ -9,6 +9,12 @@ workflows:
     environment:
       xcode: latest
     scripts:
+      # 2026-12-09 Codemagic 首编失败：Xcode 27.2 缺 Metal Toolchain，
+      # 编 PageCurlShaders.metal 时报 "cannot execute tool 'metal'"。
+      # 先下载该组件（报错信息本身给出的修复办法），再编。
+      - name: Download Metal toolchain
+        script: |
+          xcodebuild -downloadComponent MetalToolchain
       - name: Build (unsigned)
         script: |
           xcodebuild \
