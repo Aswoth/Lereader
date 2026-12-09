@@ -13,7 +13,9 @@ import UIKit
 /// 像素一致，落定换页时看不出跳变。
 enum PageSnapshotRenderer {
     /// 在主线程把一页渲染成图。尺寸必须与阅读容器一致，否则卷曲时贴图与活页错位。
-    /// 调用方保证在主线程（数据源、代理、预渲染都在主线程）。
+    /// 必须标 @MainActor：读的是 ReaderViewModel 的 @MainActor 隔离属性，
+    /// 调用方（数据源、代理、预渲染）本来就都在主线程。
+    @MainActor
     static func render(snapshot: PageSnapshot,
                        vm: ReaderViewModel,
                        size: CGSize,

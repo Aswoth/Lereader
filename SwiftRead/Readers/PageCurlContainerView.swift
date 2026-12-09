@@ -99,10 +99,6 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
         private var inFlightTarget: (chapter: Int, page: Int)?
         private var inFlightToken = 0
 
-        init(_ parent: PageCurlContainerView) {
-            self.parent = parent
-        }
-
         private var vm: ReaderViewModel { parent.vm }
 
         /// 贴图缓存：键是快照 version（章节/页码/排版/主题/高亮/净化都参与），
