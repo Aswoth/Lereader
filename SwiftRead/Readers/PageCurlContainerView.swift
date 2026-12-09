@@ -75,6 +75,9 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
 
     // MARK: - Coordinator
 
+    /// 全部主线程工作（手势、贴图、VM 同步），整个类放 MainActor 上，
+    /// 否则调 @MainActor 的 ReaderViewModel / PageSnapshotRenderer 会编不过。
+    @MainActor
     final class Coordinator: NSObject {
         var parent: PageCurlContainerView
         /// 渲染器：没 GPU 时为 nil，容器退回无动画换页（真机 / 模拟器上都有 Metal）。
@@ -171,11 +174,15 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
                       !prefetching.contains(key as String) else { continue }
                 prefetching.insert(key as String)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    guard let self else { return }
-                    let image = self.snapshotImage(for: target)
-                    // 贴图也提前转好，拖动开始时直接取，不卡第一下。
-                    self.renderer?.prewarmTexture(for: target, image: image, size: self.parent.availableSize)
-                    self.prefetching.remove(key as String)
+                    // asyncAfter 的闭包是 @Sendable、不继承 MainActor，
+                    // 里面的贴图工作要再包一层 MainActor 任务。
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        let image = self.snapshotImage(for: target)
+                        // 贴图也提前转好，拖动开始时直接取，不卡第一下。
+                        self.renderer?.prewarmTexture(for: target, image: image, size: self.parent.availableSize)
+                        self.prefetching.remove(key as String)
+                    }
                 }
             }
         }
@@ -432,10 +439,10 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
         /// 圆柱方向从拖动向量来：卷轴与拖动方向垂直。
         /// 纯横向拖动时严格竖直；位移小于 20pt 时方向不明也取竖直；
         /// 倾斜钳在竖直 ±30° 内。
-        private func cylinderDirection(for translation: CGSize,
+        private func cylinderDirection(for translation: CGPoint,
                                        direction: MetalCurlView.TurnDirection) -> CGVector {
             let baseY: CGFloat = direction == .forward ? 1 : -1
-            let dx = translation.width, dy = translation.height
+            let dx = translation.x, dy = translation.y
             let length = hypot(dx, dy)
             guard length > 20 else { return CGVector(dx: 0, dy: baseY) }
             let dirX = dy / length
