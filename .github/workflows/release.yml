@@ -40,6 +40,11 @@ jobs:
           fi
           xcodebuild -version
           xcodebuild -list -project SwiftRead.xcodeproj
+                - name: Download Metal toolchain
+                        run: |
+                        # 新版 Xcode 把 Metal 编译器拆成按需组件，不下载就编不过 .metal。
+                        # Codemagic 的 Xcode 27.2 已因此失败过一次，这里同样先下载。
+                        xcodebuild -downloadComponent MetalToolchain
 
       - name: Resolve version
         id: version
