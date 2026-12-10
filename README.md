@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/platform-iOS%2017.0%2B-lightgrey" alt="iOS 17.0+">
   <img src="https://img.shields.io/badge/Swift-5.0-orange" alt="Swift 5.0">
   <img src="https://img.shields.io/badge/UI-SwiftUI%20%2B%20TextKit%202-blue" alt="SwiftUI + TextKit 2">
-  <img src="https://img.shields.io/badge/version-1.0.14-green" alt="1.0.14">
+  <img src="https://img.shields.io/badge/version-1.0.15-green" alt="1.0.15">
   <img src="https://github.com/Aswoth/Lereader/actions/workflows/release.yml/badge.svg" alt="Build Unsigned IPA">
 </p>
 
@@ -128,15 +128,23 @@ xcodebuild -project SwiftRead.xcodeproj -scheme SwiftRead \
 仓库内置 GitHub Actions 工作流（`.github/workflows/release.yml`）：推送 `v*` 形式的 tag 时，会在 macOS runner 上以 `CODE_SIGNING_ALLOWED=NO` 编译 Release 版本，把 `.app` 打成未签名 `.ipa` 并作为 Release 附件发布；也可以在 Actions 页面手动触发，仅下载构建产物。
 
 ```bash
-git tag v1.0.14
-git push origin v1.0.14
+git tag v1.0.15
+git push origin v1.0.15
 ```
 
-产物名为 `Lereader-1.0.14-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
+产物名为 `Lereader-1.0.15-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
 
 ## 版本
 
-当前版本 **1.0.14**（`MARKETING_VERSION = 1.0.14`，`CURRENT_PROJECT_VERSION = 16`）。
+当前版本 **1.0.15**（`MARKETING_VERSION = 1.0.15`，`CURRENT_PROJECT_VERSION = 17`）。
+
+v1.0.15：
+
+- Metal 卷曲撤了，翻页回到原版系统卷曲（`UIPageViewController.pageCurl`，Apple Books 同源内核）：1.0.12–1.0.14 的 Metal 路径全删了，卷曲外观还是系统 pageCurl，没改
+- 修了原版翻页慢：卷曲动画只动预先截好的页面贴图，不再现建活页面（点按翻页不用等整页排版完动画才开始）；贴图落定后后台逐页预渲染，每页之间让出主线程
+- 修了刚打开小说要等 10 来秒才能翻：章节预缓存改成空闲时才跑——打开/翻页后先等 1.5 秒没人翻页再预热下三章，之前是打开后立刻在主线程连排三章整章，把翻页的路堵死了
+- 修了拖动不跟手：手势开始时数据源直接取已备好的贴图，不再现场排版；贴图没备好时退回活页面，照样能翻
+- 修了 1.0.11 贴图版的一次翻两次：同一次点按经两条路径分发时去重，150ms 内重复的当成同一次丢弃；拖动时内容上下晃动也修了：转场进行中不再原地换页，换回活页面推迟到落定
 
 v1.0.14：
 

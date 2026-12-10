@@ -854,6 +854,13 @@ final class ReaderViewModel: ObservableObject {
 
         Task { [weak self] in
             guard let self else { return }
+            // 刚打开 / 刚翻页时先等 1.5 秒无人翻页再预热：整章排版
+            //（TypographyRenderer + Paginator）全在主线程跑，紧接着的三章预热
+            // 会把主线程占满，刚打开小说点按翻页要等 10 来秒。翻页会取消重排
+            // 这一轮、计时重来，预热永远只在空闲时跑；翻到那章时按原链路重试，
+            // 预热失败不影响阅读。
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard generation == self.preloadGeneration else { return }
             for index in startIndex...endIndex {
                 guard generation == self.preloadGeneration,
                       runtime.preloadEnabled, count > 0 else { return }

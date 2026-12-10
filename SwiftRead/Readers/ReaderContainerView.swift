@@ -32,6 +32,9 @@ struct ReaderContainerView: View {
     @State private var imagePreview: ReaderImagePreview?
     /// 下拉退出时的跟手位移（分页模式专用，滚动模式不启用）。
     @State private var exitDragOffset: CGFloat = 0
+    /// 上一次仿真翻页点按的时间：同一次点按可能经两条路径分发（容器 tap 与
+    /// 正文背景 tap），150ms 内重复到达的当成同一次丢弃，否则一次点按翻两页。
+    @State private var lastCurlTapAt = Date.distantPast
     /// 半屏换源 Sheet（与详情页共用同一个界面）。
     @State private var showSourceSwitch = false
     /// 换源成功后等 Sheet 收起再重开文档，避免在弹层动画期间重排。
@@ -698,7 +701,12 @@ struct ReaderContainerView: View {
     ///
     /// 工具栏可见时，点按钮由控件自身处理（宿主 tap 已排除 UIControl），
     /// 其余位置统一切换显隐——保证「再次点中间隐藏工具栏」可用。
+    /// 同一次点按可能经容器 tap 与正文背景 tap 两条路径到达（间隔只有几毫秒），
+    /// 150ms 内重复的直接丢弃；人为连续点按翻页的间隔远大于 150ms，不受影响。
     private func handleCurlTap(_ point: CGPoint, size: CGSize) {
+        let now = Date()
+        guard now.timeIntervalSince(lastCurlTapAt) >= 0.15 else { return }
+        lastCurlTapAt = now
         let log = Logger(subsystem: "com.swiftread.app", category: "PageCurl")
         log.info("tap at \(point.x, privacy: .public),\(point.y, privacy: .public) chrome=\(vm.showChrome, privacy: .public)")
         if vm.showChrome {
