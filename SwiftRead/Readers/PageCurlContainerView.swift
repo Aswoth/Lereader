@@ -165,10 +165,14 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
             return image
         }
 
-        /// 落定后预渲染前后两页的贴图（+ 转成 Metal 贴图），错开 0.25 秒，不挡落定动画。
+        /// 落定后预渲染当前页 + 前后两页的贴图（+ 转成 Metal 贴图），错开 0.25 秒，不挡落定动画。
         /// 章节未就绪时跳过，不触发准备。
+        /// 当前页也要一起预渲染：刚打开时 imageCache 是空的，第一下点按/拖动
+        /// 要现渲染当前页 + 目标页两张贴图（主线程同步画），会卡住不动，
+        /// 看起来就是「刚打开翻不了页，得等一会」。只预渲染邻页是不够的。
         func prefetchNeighbors(for snapshot: PageSnapshot) {
-            for target in neighborSnapshots(for: snapshot) {
+            let targets = [snapshot] + neighborSnapshots(for: snapshot)
+            for target in targets {
                 let key = cacheKey(for: target)
                 guard imageCache.object(forKey: key) == nil,
                       !prefetching.contains(key as String) else { continue }

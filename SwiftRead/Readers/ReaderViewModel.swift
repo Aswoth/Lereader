@@ -682,6 +682,11 @@ final class ReaderViewModel: ObservableObject {
 
     func turnPage(forward: Bool) async {
         guard !chapters.isEmpty else { return }
+        // 刚打开时当前章可能还没排好，chapterPageCount 还是初始值 0：
+        // 不先等它排好，「下一页」会被误判成「下一章」（直接 jumpTo 下一章），
+        // 或者在排版中途被丢弃，看起来就是「刚打开翻不了页，得等一会」。
+        // prepareChapter 会复用进行中的任务，不重复排版；排好后立即返回。
+        guard await prepareChapter(currentChapter) else { return }
         if forward {
             if currentPage + 1 < chapterPageCount {
                 await jumpTo(chapter: currentChapter, page: currentPage + 1)

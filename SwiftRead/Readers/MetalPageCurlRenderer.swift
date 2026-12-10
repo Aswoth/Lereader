@@ -8,7 +8,8 @@ import simd
 /// 画法（与着色器一一对应，顺序不能乱）：
 /// 1. 下一页：整页四边形，下一页贴图，卷轴附近按 `0.4+0.6*smoothstep(0.5,0.8)` 压暗。
 /// 2. 阴影：整页四边形，黑色，alpha `0.6-0.6*smoothstep(0.35,0.8)`，叠在下一页上。
-/// 3. 背面：48x32 网格，同一张前页贴图从背后看 + 程序生成的背面渐变（只剔前面）。
+/// 3. 背面：48x32 网格，同一张前页贴图从背后看 + 爱阅记原文件
+///    BackPageGradient.png 的真实像素（只剔前面）。
 /// 4. 前页：同一网格，前页贴图按法线 z 分量着色（只剔后面）。
 ///
 /// 深度：四遍都用 `.lessEqual` 比较、写深度。前页平坦部分与下一页同在 z=0，
@@ -17,9 +18,12 @@ import simd
 /// 网格三角形的绕向在裁剪空间是逆时针（前页 y 朝下，MVP 翻转 y 后正好反过来），
 /// 所以 `frontFacingWinding` 用默认的 `.counterClockwise`。
 final class MetalPageCurlRenderer {
-    /// 圆柱半径：页面宽度的 22%，钳在 70~130pt。卷曲的「松紧」只调这里。
+    /// 圆柱半径：页面宽度的 10%，钳在 30~70pt。实测值：爱阅记视频里卷筒宽
+    /// 约 140px / 页宽 720px，卷筒屏上宽度 ≈ 2R，所以 R ≈ 页宽 10%。
+    /// 之前用的 22%（390pt 页上 85.8pt）是拍脑袋的数，卷筒过大、背面几乎
+    /// 看不见，正面 n.z 压暗带（宽 πR/2）也跟着变宽，整片发黑。
     static func curlRadius(forWidth width: CGFloat) -> CGFloat {
-        min(max(width * 0.22, 70), 130)
+        min(max(width * 0.10, 30), 70)
     }
 
     /// 圆柱状态：页面点坐标系（x∈[0,W] 左到右，y∈[0,H] 上到下，z 朝上）。
@@ -126,11 +130,9 @@ final class MetalPageCurlRenderer {
         guard let sampler = device.makeSamplerState(descriptor: samplerDescriptor) else { return nil }
         self.sampler = sampler
 
-        // 背面渐变纹理：爱阅记原文件 BackPageGradient.png 是 256x1 的 CgBI，
-        // 解出的包里已损坏读不出来。这里按同样规格程序生成：黑色 rgb，
-        // alpha 从 x=0 的 0 平滑升到 x=1 的 0.55（smoothstep 曲线）。
-        // 背面片元：color.rgb*(1.0-alpha)，所以背面越往右（纹理 x 越大）越暗。
-        // 觉得背面明暗不对就调这里的 0.55 和曲线。
+        // 背面渐变纹理：爱阅记原文件 BackPageGradient.png 的真实像素
+        // （256x1 灰色渐变，CgBI 裸 deflate 解出），见 makeGradientTexture。
+        // 背面片元：color.rgb*(1.0-alpha) + gradient.rgb，渐变占主导。
         guard let gradient = Self.makeGradientTexture(device: device) else { return nil }
         self.gradientTexture = gradient
     }
@@ -302,23 +304,49 @@ final class MetalPageCurlRenderer {
     }
 
     private static func makeGradientTexture(device: MTLDevice) -> MTLTexture? {
-        let width = 256
+        // 爱阅记原文件 BackPageGradient.png 的真实像素（256x1）：
+        // 灰色渐变，不是黑色。存的是预乘后的 RGBA（着色器注释也写了
+        // premultiplied alpha），采样到的就是这些值：x=0 (84,87,90,240)
+        // 深灰蓝 -> x=255 (194,194,194,204) 近白灰；alpha 240 -> 204
+        //（x=25 后恒定 204，即 0.80）。背面 = 贴图*(1-a) + gradient.rgb，
+        // 渐变占主导（贴图只占 6-20%），所以背面是浅色纸面、镜像文字
+        // 依稀可见。之前程序生成的黑底渐变（rgb 0、alpha 0->0.55）方向
+        // 和量级都错，是 1.0.12 背面发黑的原因之一。
+        // 来源：curl-evidence/back-gradient.md（CgBI 裸 deflate 解出，
+        // chunk CRC 全过，256 像素完整表）。
+        let hex =
+            "54575af054575bef55585bee56585ced575a5dec585a5deb585a5ee9595c5fe8595d60e65b5d61e55c5e61e35d5f62e15e6063df5e6264de5f6165dc606265da" +
+            "616366d8626467d7636568d5656769d4656869d266696bd1686a6cd0686b6cce696c6dcd6a6d6ecc6c6e70cc6e7072cc6f7273cc707275cc727476cc737677cc" +
+            "757679cc76787acc77797bcc787a7ccc797b7dcc7a7c7ecc7b7d7ecc7c7e80cc7d7f81cc7e8082cc7e8082cc7f8182cc7f8283cc808283cc808284cc818284cc" +
+            "818385cc828385cc828385cc828486cc828486cc828486cc828486cc828586cc838586cc838586cc838586cc838686cc848687cc848687cc848687cc858688cc" +
+            "858688cc868789cc868789cc86888acc87898acc888a8acc888a8bcc898a8bcc8a8a8ccc8a8b8dcc8a8c8dcc8b8c8ecc8b8d8ecc8c8e8ecc8d8e8fcc8e8e90cc" +
+            "8e8f90cc8e9091cc8f9092cc909192cc919292cc919293cc929294cc929394cc939495cc949596cc959696cc969697cc969798cc979798cc979899cc98999acc" +
+            "999a9acc9a9a9bcc9a9b9bcc9b9c9ccc9c9c9dcc9d9d9ecc9e9e9ecc9e9e9fcc9f9f9fcc9fa0a0cca0a1a1cca1a2a2cca2a2a2cca2a2a2cca3a3a3cca4a4a4cc" +
+            "a4a5a5cca5a5a6cca6a6a6cca6a6a6cca7a7a7cca7a7a7cca8a8a8cca9a9a9cca9a9aaccaaaaaaccaaaaaaccaaaaaaccabababccabababccacacacccacacaccc" +
+            "adadadccadadadccaeaeaeccaeaeaeccaeaeaeccaeaeaeccafafafccafafafccb0b0b0ccb0b0b0ccb1b1b1ccb1b1b1ccb2b2b2ccb2b2b2ccb2b2b2ccb2b2b2cc" +
+            "b3b3b3ccb3b3b3ccb4b4b4ccb4b4b4ccb5b5b4ccb5b5b5ccb6b6b5ccb6b6b6ccb6b6b6ccb6b6b6ccb6b6b6ccb7b7b7ccb7b7b7ccb8b8b8ccb8b8b8ccb9b8b8cc" +
+            "b9b9b9ccb9b9b9ccbababaccbababaccbababaccbababaccbababaccbbbbbbccbbbbbbccbbbbbbccbcbcbcccbcbcbcccbdbcbcccbdbdbdccbdbdbdccbebdbdcc" +
+            "bebebeccbebebeccbebebeccbebebeccbebebeccbebebeccbfbfbfccbfbfbfccbfbfbfccbfbfbfccc0c0c0ccc0c0c0ccc1c1c1ccc1c1c1ccc2c2c2ccc2c2c2cc" +
+            "c2c2c2ccc2c2c2ccc2c2c2ccc3c3c3ccc3c3c3ccc3c3c3ccc3c3c3ccc3c3c3ccc3c3c3ccc3c3c3ccc3c3c3ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4cc" +
+            "c4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc4c4c4ccc3c3c3ccc3c3c3ccc3c3c3cc" +
+            "c3c3c3ccc3c3c3ccc3c3c3ccc3c3c3ccc3c3c3ccc3c3c3ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2cc" +
+            "c2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2ccc2c2c2cc"
         var bytes: [UInt8] = []
-        bytes.reserveCapacity(width * 4)
-        for x in 0..<width {
-            // smoothstep(0, 1, x/255) * 0.55：x=0 时 alpha 0，x=1 时 0.55。
-            let t = Float(x) / Float(width - 1)
-            let s = t * t * (3 - 2 * t)
-            let alpha = UInt8((0.55 * s * 255).rounded())
-            bytes.append(contentsOf: [0, 0, 0, alpha])
+        bytes.reserveCapacity(256 * 4)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            bytes.append(UInt8(hex[index..<next], radix: 16) ?? 0)
+            index = next
         }
+        guard bytes.count == 256 * 4 else { return nil }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
-                                                                   width: width, height: 1,
+                                                                   width: 256, height: 1,
                                                                    mipmapped: false)
         descriptor.usage = .shaderRead
         guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
-        texture.replace(region: MTLRegionMake2D(0, 0, width, 1), mipmapLevel: 0,
-                        withBytes: bytes, bytesPerRow: width * 4)
+        texture.replace(region: MTLRegionMake2D(0, 0, 256, 1), mipmapLevel: 0,
+                        withBytes: bytes, bytesPerRow: 256 * 4)
         return texture
     }
 }
