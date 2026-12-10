@@ -30,8 +30,8 @@ struct ReaderContainerView: View {
     @State private var originalBrightness: CGFloat?
     /// 正在全屏查看的插图；非 nil 时阅读器手势被全屏层完全接管。
     @State private var imagePreview: ReaderImagePreview?
-    /// 下拉退出时的跟手位移（分页模式专用，滚动模式不启用）。
-    @State private var exitDragOffset: CGFloat = 0
+    /// 下拉退出提示条是否显示（分页模式专用，滚动模式不启用）。
+    @State private var showExitHint = false
     /// 上一次仿真翻页点按的时间：同一次点按可能经两条路径分发（容器 tap 与
     /// 正文背景 tap），150ms 内重复到达的当成同一次丢弃，否则一次点按翻两页。
     @State private var lastCurlTapAt = Date.distantPast
@@ -64,9 +64,10 @@ struct ReaderContainerView: View {
                 chrome(contentSize: contentSize, insets: insets)
                 selectionMenuOverlay(insets: insets)
                 toastOverlay
+                exitHintOverlay
             }
-            // 下拉退出：跟手位移 + 松手判定，见 exitDragGesture。
-            .offset(y: exitDragOffset)
+            // 下拉退出：顶部悬浮提示条 + 松手判定，见 exitDragGesture；
+            // 页面本身不跟随下移。
             .simultaneousGesture(exitDragGesture)
             .onAppear {
                 stableInsets = resolvedInsets(fallback: proxy.safeAreaInsets)
@@ -655,6 +656,32 @@ struct ReaderContainerView: View {
         .allowsHitTesting(false)
     }
 
+    /// 下拉退出的顶部悬浮提示：向下拖动时在顶部中间浮出「松手退出」，
+    /// 悬浮覆盖在内容上方，不顶开内容；不显示时不存在，不拦截点按翻页。
+    /// 点一下提示条直接退出。
+    private var exitHintOverlay: some View {
+        Group {
+            if showExitHint {
+                Button {
+                    showExitHint = false
+                    vm.close()
+                    dismiss()
+                } label: {
+                    Text("松手退出")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(.black.opacity(0.72), in: Capsule())
+                }
+                .padding(.top, stableInsets.top + 12)
+                .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(.easeOut(duration: 0.15), value: showExitHint)
+    }
+
     private func toggleChrome() {
         withAnimation(.easeInOut(duration: 0.2)) { vm.showChrome.toggle() }
     }
@@ -662,37 +689,39 @@ struct ReaderContainerView: View {
     /// 全屏下拉退出阅读：分页模式专用。
     ///
     /// 只认「向下为主」的拖动（纵向位移 > 横向 1.5 倍、下拉超过 120pt 才退出，
-    /// 否则回弹），横向翻页与点按不受影响；滚动模式不启用（纵向拖动是滚动，
+    /// 否则提示条淡出），横向翻页与点按不受影响；滚动模式不启用（纵向拖动是滚动，
     /// 无法区分「想退出」和「想往下看」）；插图全屏 / 选区菜单打开时不启用。
+    /// 拖动时页面不再跟随下移——顶部只浮出「松手退出」提示条，悬浮覆盖在
+    /// 内容上方，不顶开内容。
     private var exitDragGesture: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .local)
             .onChanged { value in
                 guard vm.settings.swipeDownToExitEnabled,
                       vm.settings.readingMode == .paged,
-                      imagePreview == nil, selectionMenu == nil else { return }
-                let dy = value.translation.height
-                let dx = value.translation.width
-                guard dy > 0, abs(dy) > abs(dx) * 1.5 else {
-                    if exitDragOffset != 0 { exitDragOffset = 0 }
+                      imagePreview == nil, selectionMenu == nil else {
+                    if showExitHint { showExitHint = false }
                     return
                 }
-                exitDragOffset = min(dy * 0.4, 60)
+                let dy = value.translation.height
+                let dx = value.translation.width
+                let downward = dy > 0 && abs(dy) > abs(dx) * 1.5
+                if downward != showExitHint {
+                    showExitHint = downward
+                }
             }
             .onEnded { value in
                 guard vm.settings.swipeDownToExitEnabled,
                       vm.settings.readingMode == .paged,
                       imagePreview == nil, selectionMenu == nil else {
-                    exitDragOffset = 0
+                    showExitHint = false
                     return
                 }
                 let dy = value.translation.height
                 let dx = value.translation.width
+                showExitHint = false
                 if dy > 120, abs(dy) > abs(dx) * 1.5 {
-                    exitDragOffset = 0
                     vm.close()
                     dismiss()
-                } else {
-                    withAnimation(.easeOut(duration: 0.18)) { exitDragOffset = 0 }
                 }
             }
     }
