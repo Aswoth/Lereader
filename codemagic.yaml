@@ -1,4 +1,4 @@
-# Codemagic 构建配置：闲阅 1.0.13 未签名 IPA
+# Codemagic 构建配置：闲阅 1.0.14 未签名 IPA
 # GitHub Actions 的 Mac 机器全天排不上（2026-12-09），改走 Codemagic 免费额度（每月 500 分钟 Mac M2）。
 # 只做手动构建，不自动触发；产物为未签名 IPA，用户用自己的证书重签。
 workflows:
@@ -24,7 +24,7 @@ workflows:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
-            MARKETING_VERSION=1.0.13 \
+            MARKETING_VERSION=1.0.14 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -38,7 +38,7 @@ workflows:
             exit 1
           fi
           echo "App: $APP_PATH"
-          IPA="Lereader-1.0.13-unsigned.ipa"
+          IPA="Lereader-1.0.14-unsigned.ipa"
           rm -rf Payload "$IPA"
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
@@ -47,5 +47,5 @@ workflows:
           ls -lh "$IPA"
           shasum -a 256 "$IPA" | tee "${IPA}.sha256"
     artifacts:
-      - Lereader-1.0.13-unsigned.ipa
-      - Lereader-1.0.13-unsigned.ipa.sha256
+      - Lereader-1.0.14-unsigned.ipa
+      - Lereader-1.0.14-unsigned.ipa.sha256

@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/platform-iOS%2017.0%2B-lightgrey" alt="iOS 17.0+">
   <img src="https://img.shields.io/badge/Swift-5.0-orange" alt="Swift 5.0">
   <img src="https://img.shields.io/badge/UI-SwiftUI%20%2B%20TextKit%202-blue" alt="SwiftUI + TextKit 2">
-  <img src="https://img.shields.io/badge/version-1.0.13-green" alt="1.0.13">
+  <img src="https://img.shields.io/badge/version-1.0.14-green" alt="1.0.14">
   <img src="https://github.com/Aswoth/Lereader/actions/workflows/release.yml/badge.svg" alt="Build Unsigned IPA">
 </p>
 
@@ -128,15 +128,20 @@ xcodebuild -project SwiftRead.xcodeproj -scheme SwiftRead \
 仓库内置 GitHub Actions 工作流（`.github/workflows/release.yml`）：推送 `v*` 形式的 tag 时，会在 macOS runner 上以 `CODE_SIGNING_ALLOWED=NO` 编译 Release 版本，把 `.app` 打成未签名 `.ipa` 并作为 Release 附件发布；也可以在 Actions 页面手动触发，仅下载构建产物。
 
 ```bash
-git tag v1.0.13
-git push origin v1.0.13
+git tag v1.0.14
+git push origin v1.0.14
 ```
 
-产物名为 `Lereader-1.0.13-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
+产物名为 `Lereader-1.0.14-unsigned.ipa`，**未签名，不能直接安装**，需要自行用 AltStore / Sideloadly / TrollStore 等工具重签后安装，或使用自己的开发者证书签名。
 
 ## 版本
 
-当前版本 **1.0.13**（`MARKETING_VERSION = 1.0.13`，`CURRENT_PROJECT_VERSION = 15`）。
+当前版本 **1.0.14**（`MARKETING_VERSION = 1.0.14`，`CURRENT_PROJECT_VERSION = 16`）。
+
+v1.0.14：
+
+- 修了 1.0.13 的大黑三角：渲染器里前页/背面两遍的剔除写反了——前页画了卷筒远侧（法线 z<0，颜色直接压成纯黑），背面画了平坦部分（渐变压灰）。对调之后前页是整页正常亮度，背面是浅色纸面 + 镜像文字。绕向是拿 1.0.13 真机截图 + 离线模拟器反推出来的（模拟器里对调剔除能 1:1 复现那张截图）
+- 修了刚打开小说翻不动：翻页路径不再现渲染贴图——点按/拖动只查缓存，没就绪就直接换活页（马上翻，无动画），预渲染在后台逐页补，补好之后再翻就有动画；拖动时贴图没好也不丢手势，松手够格直接翻页；预渲染逐页之间让出主线程，不再冻住界面一两秒
 
 v1.0.13：
 

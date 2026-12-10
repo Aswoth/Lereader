@@ -98,6 +98,11 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
         /// 拖动进行中的信息：起点页、目标页、方向。
         private var dragState: (from: PageSnapshot, to: PageSnapshot,
                                 direction: MetalCurlView.TurnDirection)?
+        /// 贴图未就绪时开始的拖动：卷曲没启动，只记下目标；
+        /// 松手时够格就直接翻页（无动画），不够就什么都不做。
+        /// 没有它，刚打开时拖动会直接丢掉，看起来就是「翻不动」。
+        private var dragFallback: (from: PageSnapshot, to: PageSnapshot,
+                                   direction: MetalCurlView.TurnDirection)?
 
         private var tapGesture: UITapGestureRecognizer?
         private var panGesture: UIPanGestureRecognizer?
@@ -165,28 +170,44 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
             return image
         }
 
+        /// 只查缓存，不渲染：翻页路径（点按同步 / 拖动开始）用它判断
+        /// 贴图是否就绪。没就绪就直接换活页（马上翻，无动画），
+        /// 绝不在手势里现渲染——刚打开时 imageCache 是空的，
+        /// 现渲染两张贴图要卡主线程一两秒，看起来就是「翻不动」。
+        private func cachedImage(for snapshot: PageSnapshot) -> UIImage? {
+            imageCache.object(forKey: cacheKey(for: snapshot))
+        }
+
         /// 落定后预渲染当前页 + 前后两页的贴图（+ 转成 Metal 贴图），错开 0.25 秒，不挡落定动画。
         /// 章节未就绪时跳过，不触发准备。
         /// 当前页也要一起预渲染：刚打开时 imageCache 是空的，第一下点按/拖动
         /// 要现渲染当前页 + 目标页两张贴图（主线程同步画），会卡住不动，
         /// 看起来就是「刚打开翻不了页，得等一会」。只预渲染邻页是不够的。
+        /// 逐页渲染、每页之间让出主线程：三张一起连着画要冻住界面一两秒，
+        /// 那段时间点的翻页全被堵住；让出来，点按能插进来先翻（无动画直接换页）。
         func prefetchNeighbors(for snapshot: PageSnapshot) {
             let targets = [snapshot] + neighborSnapshots(for: snapshot)
+            var todo: [PageSnapshot] = []
             for target in targets {
                 let key = cacheKey(for: target)
                 guard imageCache.object(forKey: key) == nil,
                       !prefetching.contains(key as String) else { continue }
                 prefetching.insert(key as String)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    // asyncAfter 的闭包是 @Sendable、不继承 MainActor，
-                    // 里面的贴图工作要再包一层 MainActor 任务。
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
+                todo.append(target)
+            }
+            guard !todo.isEmpty else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                for target in todo {
+                    let key = self.cacheKey(for: target)
+                    if self.imageCache.object(forKey: key) == nil {
                         let image = self.snapshotImage(for: target)
                         // 贴图也提前转好，拖动开始时直接取，不卡第一下。
                         self.renderer?.prewarmTexture(for: target, image: image, size: self.parent.availableSize)
-                        self.prefetching.remove(key as String)
                     }
+                    self.prefetching.remove(key as String)
+                    await Task.yield()
                 }
             }
         }
@@ -266,12 +287,19 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
                 return
             }
             // 相邻页播动画；跳页、没 GPU、贴图取不到时直接换活页。
+            // 注意：这里只查缓存（cachedImage），不现渲染。刚打开时
+            // 缓存是空的，现渲染要卡主线程一两秒，点按看起来就是「翻不动」；
+            // 没就绪就直接换活页（马上翻，无动画），预渲染在后台慢慢补，
+            // 补好之后再翻就有动画了。1.0.8 的系统卷曲也是这个感觉：
+            // 页一出现就能翻，动画是其次。
             guard isAdjacent(from: old, to: current),
                   let renderer,
                   controller.curlView.isAvailable,
-                  let frontTexture = renderer.texture(for: old, image: snapshotImage(for: old),
+                  let frontImage = cachedImage(for: old),
+                  let underImage = cachedImage(for: current),
+                  let frontTexture = renderer.texture(for: old, image: frontImage,
                                                       size: parent.availableSize),
-                  let underTexture = renderer.texture(for: current, image: snapshotImage(for: current),
+                  let underTexture = renderer.texture(for: current, image: underImage,
                                                       size: parent.availableSize) else {
                 showLivePage(for: current, in: controller)
                 prefetchNeighbors(for: current)
@@ -353,16 +381,22 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
                   let to = neighborSnapshot(from: from, forward: forward) else {
                 return // 边界（书头 / 书尾）或章节未就绪：不启动
             }
+            // 贴图没就绪不启动卷曲（也不现渲染，会卡住手势），
+            // 只记下这次拖动：松手时够格就直接翻页，不丢手势。
             guard let renderer, controller.curlView.isAvailable,
-                  let frontTexture = renderer.texture(for: from, image: snapshotImage(for: from),
+                  let frontImage = cachedImage(for: from),
+                  let underImage = cachedImage(for: to),
+                  let frontTexture = renderer.texture(for: from, image: frontImage,
                                                       size: parent.availableSize),
-                  let underTexture = renderer.texture(for: to, image: snapshotImage(for: to),
+                  let underTexture = renderer.texture(for: to, image: underImage,
                                                       size: parent.availableSize) else {
+                dragFallback = (from: from, to: to, direction: direction)
                 return
             }
             let radius = controller.curlView.radius
             isTurning = true
             dragState = (from: from, to: to, direction: direction)
+            dragFallback = nil
             controller.curlView.beginTurn(
                 front: frontTexture, under: underTexture, direction: direction,
                 startPosition: cylinderPosition(for: location, direction: direction,
@@ -371,35 +405,50 @@ struct PageCurlContainerView: UIViewControllerRepresentable {
         }
 
         private func handlePanEnded(_ gesture: UIPanGestureRecognizer) {
-            guard let controller, let drag = dragState else {
-                // 没启动的拖动（边界 / 纵向 / 位移不够）：什么都不做。
+            guard let controller else { return }
+            if let drag = dragState {
+                dragState = nil
+                let translation = gesture.translation(in: controller.view)
+                let velocity = gesture.velocity(in: controller.view)
+                // 进度：手指横向位移占页宽的比例；速度：沿翻页方向的甩动。
+                // 完成阈值：位移过 30% 页宽，或沿翻页方向甩动超过 500pt/s。
+                let progress = abs(translation.x) / max(parent.availableSize.width, 1)
+                let flickSpeed: CGFloat = drag.direction == .forward ? -velocity.x : velocity.x
+                let shouldComplete = progress > 0.3 || flickSpeed > 500
+                let curlView = controller.curlView
+                if gesture.state == .cancelled || gesture.state == .failed || !shouldComplete {
+                    // 取消：播回起点，不改 VM，活页还是旧页。
+                    curlView.animateToStart(duration: 0.25) { [weak self, weak controller] in
+                        guard let self, let controller else { return }
+                        controller.curlView.hide()
+                        self.isTurning = false
+                        self.syncFromViewModel(controller)
+                    }
+                } else {
+                    // 完成：按剩余进度给时长，播到结束再提交。
+                    let remaining = max(0, 1 - progress)
+                    let duration = max(0.15, 0.38 * remaining)
+                    curlView.animateToEnd(duration: duration) { [weak self, weak controller] in
+                        self?.finishDragTurn(to: drag.to, in: controller)
+                    }
+                }
                 return
             }
-            dragState = nil
-            let translation = gesture.translation(in: controller.view)
-            let velocity = gesture.velocity(in: controller.view)
-            // 进度：手指横向位移占页宽的比例；速度：沿翻页方向的甩动。
-            // 完成阈值：位移过 30% 页宽，或沿翻页方向甩动超过 500pt/s。
-            let progress = abs(translation.x) / max(parent.availableSize.width, 1)
-            let flickSpeed: CGFloat = drag.direction == .forward ? -velocity.x : velocity.x
-            let shouldComplete = progress > 0.3 || flickSpeed > 500
-            let curlView = controller.curlView
-            if gesture.state == .cancelled || gesture.state == .failed || !shouldComplete {
-                // 取消：播回起点，不改 VM，活页还是旧页。
-                curlView.animateToStart(duration: 0.25) { [weak self, weak controller] in
-                    guard let self, let controller else { return }
-                    controller.curlView.hide()
-                    self.isTurning = false
-                    self.syncFromViewModel(controller)
-                }
-            } else {
-                // 完成：按剩余进度给时长，播到结束再提交。
-                let remaining = max(0, 1 - progress)
-                let duration = max(0.15, 0.38 * remaining)
-                curlView.animateToEnd(duration: duration) { [weak self, weak controller] in
-                    self?.finishDragTurn(to: drag.to, in: controller)
-                }
+            // 卷曲没启动的拖动：如果是贴图未就绪记下的那次（dragFallback），
+            // 按位移 / 速度判断，够格就直接翻页（无动画），不够就什么都不做。
+            // 刚打开时贴图还没好，拖动不能白白丢掉。
+            if let fallback = dragFallback {
+                dragFallback = nil
+                let translation = gesture.translation(in: controller.view)
+                let velocity = gesture.velocity(in: controller.view)
+                let progress = abs(translation.x) / max(parent.availableSize.width, 1)
+                let flickSpeed: CGFloat = fallback.direction == .forward ? -velocity.x : velocity.x
+                guard progress > 0.3 || flickSpeed > 500 else { return }
+                vm.commitUserTurn(chapter: fallback.to.chapterIndex, page: fallback.to.pageIndex)
+                showLivePage(for: fallback.to, in: controller)
+                prefetchNeighbors(for: fallback.to)
             }
+            // 其它没启动的拖动（边界 / 纵向 / 位移不够）：什么都不做。
         }
 
         /// 拖动翻页落定：先提交 VM，再换活页、隐藏覆盖层；

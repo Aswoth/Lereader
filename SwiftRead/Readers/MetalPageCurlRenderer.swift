@@ -213,17 +213,21 @@ final class MetalPageCurlRenderer {
         encoder.drawIndexedPrimitives(type: .triangle, indexCount: 6, indexType: .uint16,
                                       indexBuffer: mesh.quadIndexBuffer, indexBufferOffset: 0)
 
-        // 3. 背面（只画朝后的面：翻过去平铺的部分 + 卷筒远侧的内面）。
+        // 3. 背面（只画翻过去平铺的部分 + 卷筒远侧的内面）。
+        // 剔除方向是真机实测定的：网格平坦部分在 Metal 里是背面，
+        // 所以背面这遍要剔 .back（留背面），前页那遍要剔 .front（留正面）。
+        // 之前两遍写反了——前页画了卷筒远侧（n.z<0 压成纯黑大三角），
+        // 背面画了平坦部分（渐变压灰），1.0.13 真机截图就是这个样子。
         encoder.setRenderPipelineState(backPipeline)
-        encoder.setCullMode(.front)
+        encoder.setCullMode(.back)
         encoder.setFragmentTexture(front, index: 0)
         encoder.setFragmentTexture(gradientTexture, index: 1)
         encoder.drawIndexedPrimitives(type: .triangle, indexCount: mesh.meshIndexCount, indexType: .uint16,
                                       indexBuffer: mesh.meshIndexBuffer, indexBufferOffset: 0)
 
-        // 4. 前页（只画朝前的面：平坦部分 + 卷筒近侧）。
+        // 4. 前页（只画平坦部分 + 卷筒近侧）。
         encoder.setRenderPipelineState(frontPipeline)
-        encoder.setCullMode(.back)
+        encoder.setCullMode(.front)
         encoder.setFragmentTexture(front, index: 0)
         encoder.drawIndexedPrimitives(type: .triangle, indexCount: mesh.meshIndexCount, indexType: .uint16,
                                       indexBuffer: mesh.meshIndexBuffer, indexBufferOffset: 0)
@@ -268,8 +272,10 @@ final class MetalPageCurlRenderer {
                 vertices.append(contentsOf: [x, y, Float(col) / Float(cols), Float(row) / Float(rows)])
             }
         }
-        // 三角形绕向：页面坐标 y 朝下，MVP 翻转 y 之后，
-        // (col,row)、(col,row+1)、(col+1,row) 在裁剪空间是逆时针 = 正面。
+        // 三角形绕向：(col,row)、(col,row+1)、(col+1,row) 这个顺序，
+        // 在 Metal 的窗口坐标里平坦部分是背面（真机实测：1.0.13 用
+        // 「前页剔 .back、背面剔 .front」画出来是反的，大黑三角 +
+        // 平坦页被压灰；对调之后才对）。渲染里两遍的剔除按这个实测来。
         var meshIndices: [UInt16] = []
         meshIndices.reserveCapacity(cols * rows * 6)
         for row in 0..<rows {
